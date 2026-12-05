@@ -47,7 +47,7 @@ export const SURVIVAL_DAYS = 7;
  */
 export function keySurvival(firstSavedAt: number | null, now: number, signedOk: boolean): CheckResult {
   if (firstSavedAt === null) {
-    return { id: 'keysurvival', status: 'pending', detail: `初めて保存しました。${SURVIVAL_DAYS}日以上あけて、もう一度開いてください（前に開いたのに「初めて」と出たら、消されています）` };
+    return { id: 'keysurvival', status: 'pending', detail: `初めて保存しました。${SURVIVAL_DAYS}日以上あけて、同じ開き方でもう一度開いてください。iPhone ではホーム画面のアプリとブラウザで保存場所が別なので、開き方を変えると「初めて」と出ます（同じ開き方で「初めて」と出たら、消されています）` };
   }
   const days = daysBetween(firstSavedAt, now);
   if (!signedOk) return { id: 'keysurvival', status: 'ng', detail: `${days}日前の鍵は残っていましたが、署名できませんでした` };

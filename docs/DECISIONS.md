@@ -45,4 +45,5 @@
 - passkey での登録とログインをどう実現するか（Matrix Authentication Service が使えるか。紹介リンクは Synapse の登録トークンで表せる見込み）
 - 人のアカウントの送信に署名を求める関所（R-11）を、Synapse の前に置くプロキシとして作れるか
 - iPhone（WebKit）と Tor Browser で、暗号の鍵を端末に保存できるか
+  - 2026-12-06 確認ページ（check.html）で、PC の Chrome・iPhone の Safari と Brave で表示を確認。ホーム画面への追加は Safari からだけできた（Brave には見当たらない）。友人への案内は「Safari で開いてホーム画面に追加」にする。7日後に鍵が残るかは、ホーム画面のアプリで確かめる。Tor は後回し
 - 費用の見積り（ECS・データベース・通話）
