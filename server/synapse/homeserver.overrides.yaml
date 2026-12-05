@@ -39,3 +39,13 @@ database:
     host: db
     cp_min: 2
     cp_max: 10
+
+# D-08 passkey のログインは関所が受け持ち、Synapse には関所が発行した JWT でログインする。
+# 合言葉（secret）はここに書かない。apply_overrides.py が環境変数 RATA_JWT_SECRET から入れる
+jwt_config:
+  enabled: true
+  algorithm: HS256
+  subject_claim: sub
+  issuer: ratatoskr-gate
+  audiences:
+    - ratatoskr

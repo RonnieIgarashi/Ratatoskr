@@ -35,7 +35,23 @@ python tools/create_initial_users.py
 | `@testuser:ratatoskr.local` | 動作確認用（表示名 TestUser） |
 | `@ronnie:ratatoskr.local` | Ronnie がふだん使う |
 
-ログインは当面パスワード。passkey は第1段階（docs/DECISIONS.md D-05）。
+ログインは当面パスワード（D-05）。passkey でのログインは関所で試せる（下）。
+
+## 関所（gate）を試す（D-07・D-08）
+
+```bash
+# server/.env に RATA_JWT_SECRET を書いてから（.env.example を参照）、Synapse に反映して再起動
+MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps --entrypoint python -v "$(pwd -W)/tools:/tools" synapse /tools/apply_overrides.py
+docker compose up -d
+
+cd ..
+npm run gate                                   # → http://localhost:5822/gate.html
+npm run gate:invite -- ronnie --out server/data/enroll-ronnie.txt   # passkey の登録用 URL（24時間・1回限り）
+npm run gate:e2e                               # 通しテスト（仮の passkey で、登録〜署名つき送信〜拒否まで）
+```
+
+- 登録用 URL を開いて「passkey を登録」→「passkey でログイン」→ 部屋を選んで「署名して送る」
+- 関所の記録（passkey・端末の公開鍵・登録コードの要約）は `server/data/gate.json`（コミットしない）
 
 ## Ratatoskr として必ず入れる設定
 

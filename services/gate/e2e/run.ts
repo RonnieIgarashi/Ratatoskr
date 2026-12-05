@@ -1,0 +1,147 @@
+// 関所の通しテスト（R-11・D-08）。動いている Synapse（server/ の docker compose）を相手に、関所をこのプロセスの中で立てて確かめる。
+// 使い方：npm run gate:e2e（Synapse を先に起動しておく）
+// - testuser に仮の passkey を登録して試し、終わったら関所の記録から消す
+// - 署名つきで1通だけ testuser の部屋に送る（本文は「関所の自動テスト」）
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { SIGN_ALG, signRequest, HEADER_TS, HEADER_SIG } from '../../../client/src/core/signing.js';
+import { loadConfig } from '../src/config.js';
+import { createGate } from '../src/gate.js';
+import { Store, hashCode, deviceKeyId } from '../src/store.js';
+import { SoftAuthenticator } from './softauth.js';
+
+process.env.RATA_GATE_PORT = '5823';
+const cfg = loadConfig();
+const store = new Store(cfg.dataFile);
+const server = createGate(cfg);
+await new Promise<void>((r) => server.listen(cfg.port, '127.0.0.1', r));
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+let failed = 0;
+function check(name: string, cond: boolean, detail = ''): void {
+  console.log(`${cond ? 'OK  ' : 'NG  '} ${name}${detail ? `（${detail}）` : ''}`);
+  if (!cond) failed += 1;
+}
+
+async function call(method: string, path: string, opt: { body?: unknown; raw?: Uint8Array<ArrayBuffer>; token?: string; headers?: Record<string, string> } = {}) {
+  const body = opt.raw ?? (opt.body !== undefined ? new TextEncoder().encode(JSON.stringify(opt.body)) : undefined);
+  const r = await fetch(base + path, {
+    method,
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(opt.token ? { authorization: `Bearer ${opt.token}` } : {}), ...opt.headers },
+    body,
+  });
+  const text = await r.text();
+  let json: Record<string, unknown> = {};
+  try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* JSON 以外 */ }
+  return { status: r.status, json };
+}
+
+const auth = new SoftAuthenticator(cfg.origin, cfg.rpId);
+const tokens: string[] = [];
+try {
+  // 1. 登録コード → passkey の登録
+  const code = 'e2e-' + Math.random().toString(36).slice(2);
+  store.update((d) => { d.invites[hashCode(code)] = { username: 'testuser', expiresAt: Date.now() + 60_000 }; });
+  const eo = await call('POST', '/rata/enroll/options', { body: { code } });
+  check('登録コードで passkey 登録の準備ができる', eo.status === 200);
+  const ev = await call('POST', '/rata/enroll/verify', { body: { code, response: auth.create(eo.json as never) } });
+  check('passkey を登録できる', ev.status === 200, JSON.stringify(ev.json));
+  const reuse = await call('POST', '/rata/enroll/options', { body: { code } });
+  check('登録コードは1回限り', reuse.status === 403);
+
+  // 2. passkey でログイン → JWT と券
+  const lo = await call('POST', '/rata/login/options', { body: {} });
+  const lv = await call('POST', '/rata/login/verify', { body: { response: auth.get(lo.json as never) } });
+  check('passkey でログインすると JWT と券が出る', lv.status === 200 && typeof lv.json.jwt === 'string' && typeof lv.json.ticket === 'string');
+  const replayLogin = await call('POST', '/rata/login/verify', { body: { response: auth.get(lo.json as never) } });
+  check('同じ challenge でのログインは2回目から通らない', replayLogin.status === 403);
+
+  // 3. 関所を通して Synapse に JWT でログイン
+  const ml = await call('POST', '/_matrix/client/v3/login', { body: { type: 'org.matrix.login.jwt', token: lv.json.jwt, initial_device_display_name: 'gate e2e' } });
+  check('関所を通して Synapse に JWT でログインできる', ml.status === 200, String(ml.json.device_id ?? ml.json.error));
+  const token = String(ml.json.access_token);
+  const deviceId = String(ml.json.device_id);
+  const userId = String(ml.json.user_id);
+  tokens.push(token);
+
+  // 4. 端末の鍵の登録前は書き込めない
+  const rooms = await call('GET', '/_matrix/client/v3/joined_rooms', { token });
+  check('読む要求は署名なしで通る', rooms.status === 200);
+  const roomId = (rooms.json.joined_rooms as string[] | undefined)?.[0];
+  check('testuser が部屋に参加している', !!roomId);
+  const sendPath = (txn: string) => `/_matrix/client/v3/rooms/${encodeURIComponent(roomId!)}/send/m.room.message/${txn}`;
+  const msg = new TextEncoder().encode(JSON.stringify({ msgtype: 'm.text', body: '（関所の自動テスト）署名つきで送りました' }));
+  const before = await call('PUT', sendPath('e2e-before'), { raw: msg, token });
+  check('端末の鍵を登録する前は書き込めない', before.status === 403 && before.json.rata === 'device_not_enrolled', String(before.json.rata));
+
+  // 5. 端末の鍵を登録
+  const key = (await crypto.subtle.generateKey(SIGN_ALG, false, ['sign', 'verify'])) as CryptoKeyPair;
+  const publicKeyJwk = await crypto.subtle.exportKey('jwk', key.publicKey);
+  const dk = await call('POST', '/rata/device-key', { body: { ticket: lv.json.ticket, publicKeyJwk }, token });
+  check('券を使って端末の鍵を登録できる', dk.status === 200, JSON.stringify(dk.json));
+  const dk2 = await call('POST', '/rata/device-key', { body: { ticket: lv.json.ticket, publicKeyJwk }, token });
+  check('券は1回限り', dk2.status === 403);
+  const withD = await call('POST', '/rata/device-key', { body: { ticket: 'x', publicKeyJwk: { ...publicKeyJwk, d: 'secret' } }, token });
+  check('秘密鍵を含む鍵は受け付けない', withD.status === 403 || withD.status === 400);
+
+  // 6. 署名つきは通り、それ以外は止まる
+  const p1 = sendPath('e2e-' + Date.now());
+  const h1 = await signRequest(key.privateKey, 'PUT', p1, msg, Date.now());
+  const ok = await call('PUT', p1, { raw: msg, token, headers: h1 });
+  check('署名つきの送信は Synapse に届く', ok.status === 200 && typeof ok.json.event_id === 'string', String(ok.json.event_id ?? ok.json.error));
+  const again = await call('PUT', p1, { raw: msg, token, headers: h1 });
+  check('同じ署名の使い回しは止まる', again.status === 403 && again.json.rata === 'signature_replayed', String(again.json.rata));
+  const p2 = sendPath('e2e-unsigned');
+  const unsigned = await call('PUT', p2, { raw: msg, token });
+  check('署名なしの送信は止まる', unsigned.status === 403 && unsigned.json.rata === 'signature_missing', String(unsigned.json.rata));
+  const p3 = sendPath('e2e-tampered');
+  const h3 = await signRequest(key.privateKey, 'PUT', p3, msg, Date.now());
+  const tampered = await call('PUT', p3, { raw: new TextEncoder().encode('{"msgtype":"m.text","body":"書き換え"}'), token, headers: h3 });
+  check('本文を書き換えた送信は止まる', tampered.status === 403 && tampered.json.rata === 'signature_bad', String(tampered.json.rata));
+  const p4 = sendPath('e2e-stale');
+  const h4 = await signRequest(key.privateKey, 'PUT', p4, msg, Date.now() - 120_000);
+  const stale = await call('PUT', p4, { raw: msg, token, headers: h4 });
+  check('古い署名は止まる', stale.status === 403 && stale.json.rata === 'signature_stale', String(stale.json.rata));
+  const thief = (await crypto.subtle.generateKey(SIGN_ALG, false, ['sign', 'verify'])) as CryptoKeyPair;
+  const p5 = sendPath('e2e-thief');
+  const h5 = await signRequest(thief.privateKey, 'PUT', p5, msg, Date.now());
+  const stolen = await call('PUT', p5, { raw: msg, token, headers: { [HEADER_TS]: h5[HEADER_TS], [HEADER_SIG]: h5[HEADER_SIG] } });
+  check('トークンを盗んでも、別の鍵での署名は止まる', stolen.status === 403 && stolen.json.rata === 'signature_bad', String(stolen.json.rata));
+
+  // 7. パスワードでログインした端末（鍵の登録なし）は書き込めない（D-05 の仮パスワードが残っていても R-11 は守られる）
+  const credLine = readFileSync(join(cfg.root, 'server', 'data', 'initial-credentials.txt'), 'utf8').split('\n').find((l) => l.startsWith('@testuser:'));
+  if (credLine) {
+    const pw = credLine.split('パスワード: ')[1].trim();
+    const pl = await call('POST', '/_matrix/client/v3/login', { body: { type: 'm.login.password', identifier: { type: 'm.id.user', user: 'testuser' }, password: pw } });
+    if (pl.status === 200) {
+      tokens.push(String(pl.json.access_token));
+      const pwSend = await call('PUT', sendPath('e2e-pw'), { raw: msg, token: String(pl.json.access_token) });
+      check('パスワードでログインした端末は、鍵がないので書き込めない', pwSend.status === 403 && pwSend.json.rata === 'device_not_enrolled', String(pwSend.json.rata));
+    } else console.log(`SKIP パスワードでのログイン（${pl.status}。回数制限なら時間をおいて）`);
+  }
+
+  // 8. 関所では受け付けない窓口
+  check('Synapse の登録窓口は止まる', (await call('POST', '/_matrix/client/v3/register', { body: {} })).status === 403);
+  check('管理 API は止まる', (await call('GET', '/_synapse/admin/v1/server_version', { token })).status === 403);
+  check('画面のファイルを配る', (await fetch(base + '/gate.html')).status === 200);
+  check('画面の外のファイルは配らない', (await fetch(base + '/..%2F..%2Fserver%2F.env')).status === 404);
+
+  // 後片付けのために、署名つきでログアウト
+  const lp = '/_matrix/client/v3/logout';
+  const lh = await signRequest(key.privateKey, 'POST', lp, new Uint8Array(new ArrayBuffer(0)), Date.now());
+  const out = await call('POST', lp, { token, headers: lh });
+  check('署名つきでログアウトできる', out.status === 200);
+  if (out.status === 200) tokens.splice(tokens.indexOf(token), 1);
+  store.update((d) => { delete d.deviceKeys[deviceKeyId(userId, deviceId)]; });
+} finally {
+  // テストで足した passkey と端末を消す
+  store.update((d) => {
+    const u = d.users.testuser;
+    if (u) u.credentials = u.credentials.filter((c) => c.id !== auth.credentialId);
+  });
+  for (const t of tokens) await fetch(`${cfg.synapse}/_matrix/client/v3/logout`, { method: 'POST', headers: { authorization: `Bearer ${t}` } });
+  server.close();
+}
+console.log(failed === 0 ? '\n関所の通しテスト：すべて OK' : `\n関所の通しテスト：${failed} 件 NG`);
+process.exit(failed === 0 ? 0 : 1);

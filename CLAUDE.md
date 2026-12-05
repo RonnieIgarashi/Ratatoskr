@@ -38,6 +38,8 @@ npm test          # node --test
 npm run trace     # 要件・テスト・ふりかえりのつながり
 npm run check     # 上の3つ
 npm run serve     # http://127.0.0.1:5820/
+npm run gate      # 関所 http://localhost:5822/（Synapse を先に起動）
+npm run gate:e2e  # 関所の通しテスト（Synapse が要る。npm run check には入れていない）
 ```
 
 git は WSL の Ubuntu で実行する（`wsl -d Ubuntu bash -c "cd /mnt/c/Users/ronni/programming/typescript/ratatoskr && git ..."`）。push は Ronnie の確認のあと。

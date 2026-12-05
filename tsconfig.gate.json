@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": ".gate-build",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "sourceMap": false,
+    "target": "ES2022",
+    "module": "ES2022"
+  },
+  "include": ["services/gate/src", "services/gate/e2e", "client/src/core/signing.ts"]
+}

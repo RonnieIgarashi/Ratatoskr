@@ -9,3 +9,6 @@ li { background: var(--card); border: 1px solid var(--line); border-radius: .6re
 li p { margin: .2rem 0 0; font-size: .9rem; opacity: .85; }
 button { font: inherit; padding: .6rem 1.2rem; border-radius: .6rem; border: 1px solid var(--line); background: var(--card); color: inherit; }
 .env { font-size: .75rem; opacity: .6; word-break: break-all; }
+#log li.ok { border-color: #3a8f5a; }
+#log li.ng { border-color: #b94a48; }
+select, input[type=text] { font: inherit; padding: .4rem; border-radius: .4rem; border: 1px solid var(--line); background: var(--card); color: inherit; max-width: 100%; }

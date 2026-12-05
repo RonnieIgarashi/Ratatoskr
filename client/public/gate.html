@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>Ratatoskr 関所のテスト</title>
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="check.css">
+</head>
+<body>
+  <main>
+    <h1>🐿️ 関所のテスト</h1>
+    <p>passkey でログインし、この端末の鍵で署名したメッセージだけが届くことを確かめます。第0段階の確認用で、送る本文は暗号化していません。</p>
+    <p><button id="enroll" type="button" hidden>passkey を登録</button> <button id="login" type="button">passkey でログイン</button></p>
+    <p id="who" class="verdict">未ログイン</p>
+    <div id="send-area" hidden>
+      <p><label>部屋 <select id="room"></select></label></p>
+      <p><input id="text" type="text" value="（関所テスト）署名つきで送りました" size="32"></p>
+      <p><button id="send-signed" type="button">署名して送る</button> <button id="send-unsigned" type="button">署名なしで送る（止まるはず）</button></p>
+    </div>
+    <ul id="log"></ul>
+  </main>
+  <script type="module" src="js/gate.js"></script>
+</body>
+</html>

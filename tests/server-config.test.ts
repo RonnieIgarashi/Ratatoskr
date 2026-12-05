@@ -52,3 +52,17 @@ test('PM-20261205-1 Synapse は PostgreSQL が接続を受け付けるまで待�
   assert.match(compose, /healthcheck:[\s\S]*pg_isready/);
   assert.match(compose, /condition: service_healthy/);
 });
+
+test('R-01 R-11 Synapse には関所が発行した JWT でログインする（D-08）', () => {
+  const m = overrides.match(/^jwt_config:\n([\s\S]*?)(?=^\S|(?![\s\S]))/m);
+  assert.ok(m, 'jwt_config を overrides に書くこと');
+  assert.match(m[1], /enabled: true/);
+  assert.match(m[1], /algorithm: HS256/);
+  assert.match(m[1], /issuer: ratatoskr-gate/);
+  assert.match(m[1], /- ratatoskr/);
+});
+
+test('JWT の合言葉はファイルに書かず、環境変数から入れる', () => {
+  assert.doesNotMatch(overrides, /^\s*secret:/m);
+  assert.match(compose, /RATA_JWT_SECRET: \$\{RATA_JWT_SECRET:\?/);
+});

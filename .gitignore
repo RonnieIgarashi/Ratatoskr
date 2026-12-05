@@ -12,3 +12,4 @@ server/synapse/*.log.config
 .env
 *.key
 *.pem
+.gate-build/

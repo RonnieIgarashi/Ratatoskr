@@ -24,6 +24,7 @@ services:
         condition: service_healthy   # PM-20261205-1：PostgreSQL が接続を受け付けるまで待つ
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      RATA_JWT_SECRET: ${RATA_JWT_SECRET:?.env に RATA_JWT_SECRET を書いてください}
     volumes:
       - ./synapse:/data
     ports:
