@@ -1,0 +1,14 @@
+{
+  "name": "Ratatoskr 端末の確認",
+  "short_name": "ラタ確認",
+  "description": "親しい友人向けのメッセージアプリ",
+  "lang": "ja",
+  "start_url": "./check.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1f2a24",
+  "theme_color": "#1f2a24",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
