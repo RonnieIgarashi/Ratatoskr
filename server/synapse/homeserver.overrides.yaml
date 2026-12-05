@@ -6,6 +6,16 @@ federation_domain_whitelist: []          # どのサーバーともフェデレ�
 allow_public_rooms_over_federation: false
 allow_public_rooms_without_auth: false
 trusted_key_servers: []                  # matrix.org に鍵を問い合わせない
+# 連携用の窓口（federation API）そのものを閉じる。client だけを待ち受ける（PM-20261205-2）
+listeners:
+  - port: 8008
+    tls: false
+    type: http
+    x_forwarded: true
+    bind_addresses: ['::']
+    resources:
+      - names: [client]
+        compress: false
 
 # --- R-01 紹介リンク（登録トークン）がないと登録できない ---
 enable_registration: true

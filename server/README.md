@@ -15,11 +15,27 @@ docker run --rm -v "$(pwd)/synapse:/data" \
   matrixdotorg/synapse:v1.120.0 generate
 
 # 2. 生成された homeserver.yaml に、homeserver.overrides.yaml の内容を反映する
+MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps --entrypoint python   -v "$(pwd -W)/tools:/tools" synapse /tools/apply_overrides.py   # Git Bash の場合。Linux/Mac は $(pwd)
 
-# 3. 起動
+# 3. 起動して、外から見た応答を確かめる
 docker compose up -d
-# → http://127.0.0.1:8008/ で待ち受け（127.0.0.1 だけ。外からは見えない）
+bash tools/verify.sh
+# → Synapse  http://127.0.0.1:8008/（127.0.0.1 だけ。外からは見えない）
+# → Element  http://localhost:5821/（試用の画面。第1段階で自前の PWA に置き換える）
+
+# 4. 初期ユーザーを作る（パスワードは data/initial-credentials.txt に書かれる。コミットしない）
+python tools/create_initial_users.py
 ```
+
+## 初期ユーザー（第0段階）
+
+| ユーザー | 用途 |
+|---------|------|
+| `@rata-admin:ratatoskr.local` | メンテ用の管理者。管理 API（`/_synapse/admin`）を使える。ふだんの会話には使わない |
+| `@testuser:ratatoskr.local` | 動作確認用（表示名 TestUser） |
+| `@ronnie:ratatoskr.local` | Ronnie がふだん使う |
+
+ログインは当面パスワード。passkey は第1段階（docs/DECISIONS.md D-05）。
 
 ## Ratatoskr として必ず入れる設定
 

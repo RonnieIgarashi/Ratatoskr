@@ -1,4 +1,4 @@
-# 開発用の Matrix ホームサーバー。127.0.0.1 だけで待ち受ける。
+# 開発用の Matrix ホームサーバー。すべて 127.0.0.1 だけで待ち受ける（同じ LAN の端末からも見えない）。
 services:
   db:
     image: postgres:16-alpine
@@ -10,12 +10,30 @@ services:
       POSTGRES_INITDB_ARGS: --encoding=UTF8 --lc-collate=C --lc-ctype=C
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synapse -d synapse"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   synapse:
     image: matrixdotorg/synapse:v1.120.0
     restart: unless-stopped
-    depends_on: [db]
+    depends_on:
+      db:
+        condition: service_healthy   # PM-20261205-1：PostgreSQL が接続を受け付けるまで待つ
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./synapse:/data
     ports:
       - "127.0.0.1:8008:8008"   # クライアント用。フェデレーション用の 8448 は開けない（R-02）
+
+  # 第0段階の試用だけに使う公式クライアント。Ratatoskr の画面ができたら外す
+  element:
+    image: vectorim/element-web:v1.11.85
+    restart: unless-stopped
+    volumes:
+      - ./element/config.json:/app/config.json:ro
+    ports:
+      - "127.0.0.1:5821:80"

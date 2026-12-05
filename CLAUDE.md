@@ -45,3 +45,7 @@ git は WSL の Ubuntu で実行する（`wsl -d Ubuntu bash -c "cd /mnt/c/Users
 ## 学んだこと
 
 （ふりかえりから得た、次から気をつけることを1行ずつ。日付と PM の ID を添える）
+
+- 2026-12-05 PM-20261205-1：構成ファイルは書いただけで終わらせず、実際に起動してログまで見る。docker-compose の `depends_on` は起動順だけで「準備完了」を待たないので、healthcheck と `service_healthy` を使う
+- 2026-12-05 PM-20261205-2：「〜しない」という要件は、設定のキーではなく「外から見て何が応答するか」で確かめる（`server/tools/verify.sh`）。生成された設定ファイルの既定値（listeners など）も読む
+- 2026-12-05 PM-20261205-3：Matrix の API をスクリプトで続けて呼ぶときは、429（回数制限）を `retry_after_ms` だけ待ってやり直す。制限は緩めない

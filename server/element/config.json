@@ -1,0 +1,25 @@
+{
+  "default_server_config": {
+    "m.homeserver": {
+      "base_url": "http://localhost:8008",
+      "server_name": "ratatoskr.local"
+    }
+  },
+  "disable_custom_urls": true,
+  "disable_guests": true,
+  "disable_3pid_login": true,
+  "brand": "Ratatoskr（Element で試用）",
+  "default_country_code": "JP",
+  "show_labs_settings": false,
+  "setting_defaults": {
+    "UIFeature.urlPreviews": false,
+    "UIFeature.feedback": false,
+    "UIFeature.registration": false,
+    "UIFeature.passwordReset": false,
+    "UIFeature.thirdPartyId": false
+  },
+  "element_call": {
+    "use_exclusively": false
+  },
+  "map_style_url": ""
+}
