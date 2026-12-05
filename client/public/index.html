@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'">
+  <title>Ratatoskr</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon.svg">
+  <meta name="theme-color" content="#1f2a24">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="rail" aria-label="スペース">
+      <div class="logo" title="Ratatoskr">🐿️</div>
+      <div id="spaces" class="spaces"></div>
+    </nav>
+
+    <aside class="sidebar" aria-label="チャット一覧">
+      <header class="sidebar-head">
+        <h1 id="space-name" class="space-name"></h1>
+        <p id="space-mode" class="space-mode"></p>
+      </header>
+      <div id="rooms" class="rooms"></div>
+      <footer class="sidebar-foot">
+        <label class="setting">送信キー
+          <select id="send-key">
+            <option value="enter">Enter で送信（Shift+Enter で改行）</option>
+            <option value="ctrl-enter">Ctrl+Enter で送信（Enter で改行）</option>
+          </select>
+        </label>
+        <p class="demo-note">デモ表示中（サーバー未接続・人物は架空）</p>
+      </footer>
+    </aside>
+
+    <main class="chat">
+      <header class="chat-head">
+        <h2 id="room-title"></h2>
+        <button id="delete-room" type="button" class="danger">チャットを削除</button>
+      </header>
+      <div id="room-notices" class="notices"></div>
+      <div id="log" class="log" aria-live="polite"></div>
+      <div class="composer">
+        <textarea id="composer" rows="2" placeholder="メッセージを入力" aria-label="メッセージ"></textarea>
+        <button id="send" type="button">送信</button>
+      </div>
+    </main>
+  </div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

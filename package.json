@@ -1,0 +1,20 @@
+{
+  "name": "ratatoskr",
+  "version": "0.1.0",
+  "description": "Ratatoskr — 親しい友人向けのメッセージアプリ（Matrix ベース・端末間暗号化）",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "watch": "tsc -p tsconfig.json --watch",
+    "test": "tsc -p tsconfig.test.json && node --test \".test-build/tests/*.test.js\"",
+    "trace": "node tools/check_trace.mjs",
+    "check": "npm run build && npm test && npm run trace",
+    "serve": "python tools/serve.py 5820"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.4",
+    "typescript": "^5.9.3"
+  }
+}

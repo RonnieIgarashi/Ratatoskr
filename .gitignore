@@ -1,0 +1,14 @@
+node_modules/
+client/public/js/
+.test-build/
+__pycache__/
+*.pyc
+
+# サーバーの秘密・生成物（コミットしない）
+server/data/
+server/synapse/homeserver.yaml
+server/synapse/*.signing.key
+server/synapse/*.log.config
+.env
+*.key
+*.pem

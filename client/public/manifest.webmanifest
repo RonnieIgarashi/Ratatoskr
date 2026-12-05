@@ -1,0 +1,14 @@
+{
+  "name": "Ratatoskr",
+  "short_name": "ラタ",
+  "description": "親しい友人向けのメッセージアプリ",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1f2a24",
+  "theme_color": "#1f2a24",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
