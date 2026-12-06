@@ -2,6 +2,7 @@
 // 使い方：npm run gate:e2e（Synapse を先に起動しておく）
 // - testuser に仮の passkey を登録して試し、終わったら関所の記録から消す
 // - 署名つきで1通だけ testuser の部屋に送る（本文は「関所の自動テスト」）
+// - 紹介リンクで e2e- で始まるユーザーを新しく作り、最後に管理者の権限で停止して関所の記録から消す（R-01・D-10）
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -39,6 +40,10 @@ async function call(method: string, path: string, opt: { body?: unknown; raw?: U
 
 const auth = new SoftAuthenticator(cfg.origin, cfg.rpId);
 const tokens: string[] = [];
+const newUser = 'e2e-' + Math.random().toString(36).slice(2, 8);
+let newUserCreated = false;
+const credentials = readFileSync(join(cfg.root, 'server', 'data', 'initial-credentials.txt'), 'utf8').split('\n');
+const passwordOf = (user: string) => credentials.find((l) => l.startsWith(`@${user}:`))?.split('パスワード: ')[1]?.trim();
 try {
   // 1. 登録コード → passkey の登録
   const code = 'e2e-' + Math.random().toString(36).slice(2);
@@ -110,9 +115,8 @@ try {
   check('トークンを盗んでも、別の鍵での署名は止まる', stolen.status === 403 && stolen.json.rata === 'signature_bad', String(stolen.json.rata));
 
   // 7. パスワードでログインした端末（鍵の登録なし）は書き込めない（D-05 の仮パスワードが残っていても R-11 は守られる）
-  const credLine = readFileSync(join(cfg.root, 'server', 'data', 'initial-credentials.txt'), 'utf8').split('\n').find((l) => l.startsWith('@testuser:'));
-  if (credLine) {
-    const pw = credLine.split('パスワード: ')[1].trim();
+  const pw = passwordOf('testuser');
+  if (pw) {
     const pl = await call('POST', '/_matrix/client/v3/login', { body: { type: 'm.login.password', identifier: { type: 'm.id.user', user: 'testuser' }, password: pw } });
     if (pl.status === 200) {
       tokens.push(String(pl.json.access_token));
@@ -127,6 +131,37 @@ try {
   check('画面のファイルを配る', (await fetch(base + '/gate.html')).status === 200);
   check('画面の外のファイルは配らない', (await fetch(base + '/..%2F..%2Fserver%2F.env')).status === 404);
 
+  // 9. 紹介リンクで新しい人を招く（R-01・R-04・D-10）
+  const unsignedInvite = await call('POST', '/rata/invite', { body: {}, token });
+  check('紹介リンクは署名なしでは作れない', unsignedInvite.status === 403 && unsignedInvite.json.rata === 'signature_missing', String(unsignedInvite.json.rata));
+  const ib = new TextEncoder().encode('{}');
+  const inv = await call('POST', '/rata/invite', { raw: ib, token, headers: await signRequest(key.privateKey, 'POST', '/rata/invite', ib, Date.now()) });
+  const joinCode = String(inv.json.url ?? '').split('#join=')[1] ?? '';
+  check('ログイン中の人は、署名つきで紹介リンクを作れる', inv.status === 200 && joinCode.length > 20, JSON.stringify(inv.json));
+  const badName = await call('POST', '/rata/join/options', { body: { code: joinCode, username: 'Sho' } });
+  check('大文字を含むユーザー名は使えない', badName.status === 400 && badName.json.rata === 'username_invalid', String(badName.json.rata));
+  const reserved = await call('POST', '/rata/join/options', { body: { code: joinCode, username: 'admin' } });
+  check('管理用の名前は使えない', reserved.status === 400, String(reserved.json.rata));
+  const taken = await call('POST', '/rata/join/options', { body: { code: joinCode, username: 'testuser' } });
+  check('使われている名前は使えない', taken.status === 409 && taken.json.rata === 'username_taken', String(taken.json.rata));
+  const fakeCode = await call('POST', '/rata/join/options', { body: { code: 'nope', username: newUser } });
+  check('でたらめな紹介コードでは参加できない', fakeCode.status === 403 && fakeCode.json.rata === 'invite_invalid', String(fakeCode.json.rata));
+  const friend = new SoftAuthenticator(cfg.origin, cfg.rpId);
+  const jo = await call('POST', '/rata/join/options', { body: { code: joinCode, username: newUser } });
+  check('紹介リンクとユーザー名で passkey 作成の準備ができる', jo.status === 200, jo.status === 200 ? '' : JSON.stringify(jo.json));
+  const jv = await call('POST', '/rata/join/verify', { body: { code: joinCode, username: newUser, response: friend.create(jo.json as never) } });
+  newUserCreated = jv.status === 200;
+  check('passkey を作って参加すると、Synapse にアカウントができる', jv.status === 200 && jv.json.userId === `@${newUser}:${cfg.serverName}`, JSON.stringify(jv.json));
+  check('紹介した人と招かれた人の記録が残る（Friend）', store.read().referrals.some((r) => r.inviter === 'testuser' && r.invitee === newUser));
+  const joinAgain = await call('POST', '/rata/join/options', { body: { code: joinCode, username: newUser + 'x' } });
+  check('紹介リンクは1回限り', joinAgain.status === 403 && joinAgain.json.rata === 'invite_invalid', String(joinAgain.json.rata));
+  const flo = await call('POST', '/rata/login/options', { body: {} });
+  const flv = await call('POST', '/rata/login/verify', { body: { response: friend.get(flo.json as never) } });
+  check('招かれた人は passkey でログインできる', flv.status === 200 && flv.json.userId === `@${newUser}:${cfg.serverName}`, String(flv.json.userId ?? flv.json.error));
+  const fml = await call('POST', '/_matrix/client/v3/login', { body: { type: 'org.matrix.login.jwt', token: flv.json.jwt, initial_device_display_name: 'gate e2e friend' } });
+  check('招かれた人は JWT で Synapse にログインできる', fml.status === 200, String(fml.json.user_id ?? fml.json.error));
+  if (fml.status === 200) tokens.push(String(fml.json.access_token));
+
   // 後片付けのために、署名つきでログアウト
   const lp = '/_matrix/client/v3/logout';
   const lh = await signRequest(key.privateKey, 'POST', lp, new Uint8Array(new ArrayBuffer(0)), Date.now());
@@ -139,7 +174,26 @@ try {
   store.update((d) => {
     const u = d.users.testuser;
     if (u) u.credentials = u.credentials.filter((c) => c.id !== auth.credentialId);
+    delete d.users[newUser];
+    d.referrals = d.referrals.filter((r) => r.invitee !== newUser);
+    for (const [h, i] of Object.entries(d.invites)) if (i.inviter === 'testuser') delete d.invites[h];
   });
+  // 紹介リンクで作ったユーザーは、管理者の権限で停止する（Synapse ではユーザーを消せないため）
+  if (newUserCreated) {
+    const apw = passwordOf('rata-admin');
+    const al = apw ? await fetch(`${cfg.synapse}/_matrix/client/v3/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'm.login.password', identifier: { type: 'm.id.user', user: 'rata-admin' }, password: apw }),
+    }) : null;
+    if (al?.ok) {
+      const adminToken = ((await al.json()) as { access_token: string }).access_token;
+      const dr = await fetch(`${cfg.synapse}/_synapse/admin/v1/deactivate/${encodeURIComponent(`@${newUser}:${cfg.serverName}`)}`, {
+        method: 'POST', headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ erase: true }),
+      });
+      console.log(dr.ok ? `後片付け：@${newUser} を停止しました` : `後片付け：@${newUser} を停止できませんでした（${dr.status}）`);
+      tokens.push(adminToken);
+    } else console.log(`後片付け：管理者でログインできず、@${newUser} が残っています（${al?.status ?? 'パスワードなし'}）`);
+  }
   for (const t of tokens) await fetch(`${cfg.synapse}/_matrix/client/v3/logout`, { method: 'POST', headers: { authorization: `Bearer ${t}` } });
   server.close();
 }

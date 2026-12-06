@@ -9,5 +9,5 @@
     "target": "ES2022",
     "module": "ES2022"
   },
-  "include": ["services/gate/src", "services/gate/e2e", "client/src/core/signing.ts"]
+  "include": ["services/gate/src", "services/gate/e2e", "client/src/core/signing.ts", "client/src/core/invite.ts"]
 }

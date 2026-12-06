@@ -13,12 +13,21 @@
   <main>
     <h1>🐿️ 関所のテスト</h1>
     <p>passkey でログインし、この端末の鍵で署名したメッセージだけが届くことを確かめます。第0段階の確認用で、送る本文は暗号化していません。</p>
+    <div id="join-area" hidden>
+      <p>紹介リンクから参加します。ユーザー名はあとから変えられません（小文字の英字・数字・「. _ -」の3〜20文字）。</p>
+      <p><label>ユーザー名 <input id="join-name" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" size="20"></label></p>
+      <p><button id="join" type="button">passkey を作って参加</button></p>
+    </div>
     <p><button id="enroll" type="button" hidden>passkey を登録</button> <button id="login" type="button">passkey でログイン</button></p>
     <p id="who" class="verdict">未ログイン</p>
     <div id="send-area" hidden>
       <p><label>部屋 <select id="room"></select></label></p>
       <p><input id="text" type="text" value="（関所テスト）署名つきで送りました" size="32"></p>
       <p><button id="send-signed" type="button">署名して送る</button> <button id="send-unsigned" type="button">署名なしで送る（止まるはず）</button></p>
+    </div>
+    <div id="invite-area" hidden>
+      <p><button id="invite" type="button">紹介リンクを作る</button>（1回限り・72時間。登録した人とは Friend になります）</p>
+      <p><input id="invite-url" type="text" readonly size="40" hidden></p>
     </div>
     <ul id="log"></ul>
   </main>

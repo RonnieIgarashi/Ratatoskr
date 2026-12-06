@@ -2,6 +2,7 @@
 // - passkey での登録とログイン（D-08）。ログインできたら Synapse 用の JWT と、端末の鍵を登録するための1回限りの券を渡す
 // - 端末の鍵（取り出せない鍵）の公開鍵を、Matrix の端末ごとに記録する
 // - トークン付きの書き込みは、端末の鍵の署名を確かめてから Synapse へ中継する（R-11・D-07）
+// - 紹介リンクの発行と、それを使った新規登録（R-01・R-04・D-10）
 // - Synapse の登録窓口と管理 API は通さない
 // - 画面のファイル（client/public）を配る
 import { randomBytes, createHash } from 'node:crypto';
@@ -14,6 +15,7 @@ import {
 } from '@simplewebauthn/server';
 import { SignJWT } from 'jose';
 import { classify, verifyRequest, ReplayGuard, HEADER_SIG, HEADER_TS, toB64u, fromB64u } from '../../../client/src/core/signing.js';
+import { INVITE_TTL_MS, canInvite, inviteUsable, registrationMac, usernameProblem } from '../../../client/src/core/invite.js';
 import type { GateConfig } from './config.js';
 import { Store, deviceKeyId, hashCode } from './store.js';
 
@@ -37,7 +39,7 @@ class HttpError extends Error {
 export function createGate(cfg: GateConfig): http.Server {
   const store = new Store(cfg.dataFile);
   const replay = new ReplayGuard();
-  const challenges = new Map<string, { kind: 'enroll' | 'login'; codeHash?: string; expiresAt: number }>();
+  const challenges = new Map<string, { kind: 'enroll' | 'login' | 'join'; codeHash?: string; username?: string; webauthnUserId?: string; expiresAt: number }>();
   const tickets = new Map<string, { username: string; expiresAt: number }>();
   const whoamiCache = new Map<string, { value: Whoami; expiresAt: number }>();
   const publicDir = join(cfg.root, 'client', 'public');
@@ -48,9 +50,9 @@ export function createGate(cfg: GateConfig): http.Server {
     }
   };
 
-  const takeChallenge = (kind: 'enroll' | 'login', codeHash?: string) => (c: string): boolean => {
+  const takeChallenge = (kind: 'enroll' | 'login' | 'join', codeHash?: string, username?: string) => (c: string): boolean => {
     const ch = challenges.get(c);
-    if (!ch || ch.kind !== kind || ch.expiresAt < Date.now() || ch.codeHash !== codeHash) return false;
+    if (!ch || ch.kind !== kind || ch.expiresAt < Date.now() || ch.codeHash !== codeHash || ch.username !== username) return false;
     challenges.delete(c); // 1回限り
     return true;
   };
@@ -75,10 +77,11 @@ export function createGate(cfg: GateConfig): http.Server {
   async function enrollOptions(body: { code?: string }) {
     const codeHash = hashCode(String(body.code ?? ''));
     const invite = store.read().invites[codeHash];
-    if (!invite || invite.expiresAt < Date.now()) throw new HttpError(403, 'M_FORBIDDEN', '登録コードが無効か、期限切れです', 'invite_invalid');
-    const user = store.update((d) => (d.users[invite.username] ??= { webauthnUserId: toB64u(randomBytes(16)), credentials: [] }));
+    if (!inviteUsable(invite, Date.now(), 'enroll')) throw new HttpError(403, 'M_FORBIDDEN', '登録コードが無効か、期限切れです', 'invite_invalid');
+    const username = invite.username!;
+    const user = store.update((d) => (d.users[username] ??= { webauthnUserId: toB64u(randomBytes(16)), credentials: [] }));
     const options = await generateRegistrationOptions({
-      rpName: cfg.rpName, rpID: cfg.rpId, userName: invite.username, userDisplayName: invite.username,
+      rpName: cfg.rpName, rpID: cfg.rpId, userName: username, userDisplayName: username,
       userID: fromB64u(user.webauthnUserId), attestationType: 'none',
       excludeCredentials: user.credentials.map((c) => ({ id: c.id, transports: c.transports })),
       authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
@@ -90,7 +93,8 @@ export function createGate(cfg: GateConfig): http.Server {
   async function enrollVerify(body: { code?: string; response?: RegistrationResponseJSON }) {
     const codeHash = hashCode(String(body.code ?? ''));
     const invite = store.read().invites[codeHash];
-    if (!invite || invite.expiresAt < Date.now() || !body.response) throw new HttpError(403, 'M_FORBIDDEN', '登録コードが無効か、期限切れです', 'invite_invalid');
+    if (!inviteUsable(invite, Date.now(), 'enroll') || !body.response) throw new HttpError(403, 'M_FORBIDDEN', '登録コードが無効か、期限切れです', 'invite_invalid');
+    const username = invite.username!;
     const v = await webauthn(() => verifyRegistrationResponse({
       response: body.response!, expectedChallenge: takeChallenge('enroll', codeHash),
       expectedOrigin: cfg.origin, expectedRPID: cfg.rpId, requireUserVerification: true,
@@ -98,10 +102,119 @@ export function createGate(cfg: GateConfig): http.Server {
     if (!v.verified) throw new HttpError(403, 'M_FORBIDDEN', 'passkey を確かめられませんでした', 'webauthn_failed');
     const c = v.registrationInfo.credential;
     store.update((d) => {
-      d.users[invite.username].credentials.push({ id: c.id, publicKey: toB64u(c.publicKey), counter: c.counter, transports: c.transports, createdAt: Date.now() });
+      d.users[username].credentials.push({ id: c.id, publicKey: toB64u(c.publicKey), counter: c.counter, transports: c.transports, createdAt: Date.now() });
       delete d.invites[codeHash]; // 登録コードは1回限り
     });
-    return { ok: true, username: invite.username };
+    return { ok: true, username };
+  }
+
+  // ---- 紹介リンク（R-01・R-04・R-18・D-10） ----
+
+  async function createInvite(req: http.IncomingMessage, body: Buffer, token: string | undefined) {
+    if (!token) throw new HttpError(401, 'M_MISSING_TOKEN', 'ログインしてから作ってください');
+    const me = await verifySigned(req, body, token); // 人の操作だけが紹介リンクを作れる（R-11）
+    const inviter = localpart(me.userId);
+    const code = toB64u(randomBytes(24));
+    const now = Date.now();
+    const expiresAt = now + INVITE_TTL_MS;
+    store.update((d) => {
+      const pending = Object.values(d.invites).filter((i) => inviteUsable(i, now, 'new'));
+      const verdict = canInvite({
+        users: Object.keys(d.users).length, pendingTotal: pending.length,
+        pendingByInviter: pending.filter((i) => i.inviter === inviter).length, max: cfg.maxUsers,
+      });
+      if (verdict === 'full') throw new HttpError(403, 'M_FORBIDDEN', `人数の上限（${cfg.maxUsers}人）に達しています`, 'invite_full');
+      if (verdict === 'too_many_pending') throw new HttpError(403, 'M_FORBIDDEN', 'まだ使われていない紹介リンクが多すぎます。使われるか期限が切れるのを待ってください', 'invite_too_many');
+      d.invites[hashCode(code)] = { kind: 'new', inviter, expiresAt };
+    });
+    return { url: `${cfg.origin}/gate.html#join=${code}`, expiresAt };
+  }
+
+  /** 紹介リンクを使う前に、名前が使えるかを確かめる */
+  async function checkJoin(code: string, username: string): Promise<string> {
+    const codeHash = hashCode(code);
+    if (!inviteUsable(store.read().invites[codeHash], Date.now(), 'new')) {
+      throw new HttpError(403, 'M_FORBIDDEN', '紹介リンクが無効か、期限切れです', 'invite_invalid');
+    }
+    const problem = usernameProblem(username);
+    if (problem) throw new HttpError(400, 'M_INVALID_USERNAME', problem, 'username_invalid');
+    if (store.read().users[username] || (await synapseHasUser(username))) {
+      throw new HttpError(409, 'M_USER_IN_USE', 'この名前はもう使われています', 'username_taken');
+    }
+    if (!cfg.registrationSecret) throw new HttpError(503, 'M_UNKNOWN', '関所に Synapse の登録用の合言葉が設定されていません', 'no_registration_secret');
+    return codeHash;
+  }
+
+  async function synapseHasUser(username: string): Promise<boolean> {
+    // 使用中の名前も、使えなくなった（停止された）名前も「使われている」と答える
+    const r = await fetch(`${cfg.synapse}/_matrix/client/v3/register/available?username=${encodeURIComponent(username)}`);
+    if (r.status === 200) return false;
+    if (r.status === 400) return true;
+    throw new HttpError(502, 'M_UNKNOWN', `Synapse に名前を確かめられませんでした（${r.status}）`);
+  }
+
+  async function joinOptions(body: { code?: string; username?: string }) {
+    const username = String(body.username ?? '');
+    const codeHash = await checkJoin(String(body.code ?? ''), username);
+    const options = await generateRegistrationOptions({
+      rpName: cfg.rpName, rpID: cfg.rpId, userName: username, userDisplayName: username,
+      userID: randomBytes(16), attestationType: 'none',
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+    });
+    challenges.set(options.challenge, { kind: 'join', codeHash, username, webauthnUserId: options.user.id, expiresAt: Date.now() + CHALLENGE_TTL_MS });
+    return options;
+  }
+
+  async function joinVerify(body: { code?: string; username?: string; response?: RegistrationResponseJSON }) {
+    const username = String(body.username ?? '');
+    const codeHash = await checkJoin(String(body.code ?? ''), username);
+    if (!body.response) throw new HttpError(400, 'M_BAD_JSON', '応答がありません');
+    let webauthnUserId = '';
+    const take = takeChallenge('join', codeHash, username);
+    const v = await webauthn(() => verifyRegistrationResponse({
+      response: body.response!,
+      expectedChallenge: (c: string) => { webauthnUserId = challenges.get(c)?.webauthnUserId ?? ''; return take(c); },
+      expectedOrigin: cfg.origin, expectedRPID: cfg.rpId, requireUserVerification: true,
+    }));
+    if (!v.verified) throw new HttpError(403, 'M_FORBIDDEN', 'passkey を確かめられませんでした', 'webauthn_failed');
+    // passkey を確かめられてから、Synapse にアカウントを作る。紹介リンクは先に使用済みにして、同時に2回使われないようにする
+    const invite = store.update((d) => {
+      const i = d.invites[codeHash];
+      if (!inviteUsable(i, Date.now(), 'new')) throw new HttpError(403, 'M_FORBIDDEN', '紹介リンクが無効か、期限切れです', 'invite_invalid');
+      delete d.invites[codeHash];
+      return i;
+    });
+    try {
+      await registerOnSynapse(username);
+    } catch (e) {
+      store.update((d) => { d.invites[codeHash] = invite; }); // 作れなかったら紹介リンクを戻す
+      throw e;
+    }
+    const c = v.registrationInfo.credential;
+    store.update((d) => {
+      d.users[username] = {
+        webauthnUserId,
+        credentials: [{ id: c.id, publicKey: toB64u(c.publicKey), counter: c.counter, transports: c.transports, createdAt: Date.now() }],
+      };
+      d.referrals.push({ inviter: invite.inviter!, invitee: username, at: Date.now() });
+    });
+    return { ok: true, username, userId: `@${username}:${cfg.serverName}`, inviter: `@${invite.inviter}:${cfg.serverName}` };
+  }
+
+  /** Synapse の管理者用登録 API（共有の合言葉）。パスワードは乱数で、どこにも残さない（使えるのは passkey だけ） */
+  async function registerOnSynapse(username: string): Promise<void> {
+    const url = `${cfg.synapse}/_synapse/admin/v1/register`;
+    const n = await fetch(url);
+    if (!n.ok) throw new HttpError(502, 'M_UNKNOWN', 'Synapse の登録窓口に届きません');
+    const { nonce } = (await n.json()) as { nonce: string };
+    const password = toB64u(randomBytes(32));
+    const mac = await registrationMac(cfg.registrationSecret!, nonce, username, password, false);
+    const r = await fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ nonce, username, password, admin: false, mac, displayname: username }),
+    });
+    if (r.status === 400) throw new HttpError(409, 'M_USER_IN_USE', 'この名前はもう使われています', 'username_taken');
+    if (!r.ok) throw new HttpError(502, 'M_UNKNOWN', `Synapse にアカウントを作れませんでした（${r.status}）`);
   }
 
   async function loginOptions() {
@@ -164,7 +277,8 @@ export function createGate(cfg: GateConfig): http.Server {
     up.end(body);
   }
 
-  async function guarded(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, token: string): Promise<void> {
+  /** 端末の鍵の署名を確かめる。通ればその端末の持ち主を返す */
+  async function verifySigned(req: http.IncomingMessage, body: Buffer, token: string): Promise<Whoami> {
     const me = await whoami(token);
     const key = store.read().deviceKeys[deviceKeyId(me.userId, me.deviceId)];
     if (!key) throw new HttpError(403, 'M_FORBIDDEN', 'この端末の鍵が登録されていません。passkey でログインし直してください', 'device_not_enrolled');
@@ -173,6 +287,11 @@ export function createGate(cfg: GateConfig): http.Server {
       header(req, HEADER_TS), header(req, HEADER_SIG), Date.now(), replay,
     );
     if (check !== 'ok') throw new HttpError(403, 'M_FORBIDDEN', `端末の鍵の署名を確かめられません（${check}）`, `signature_${check}`);
+    return me;
+  }
+
+  async function guarded(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, token: string): Promise<void> {
+    await verifySigned(req, body, token);
     forward(req, res, body);
   }
 
@@ -215,6 +334,9 @@ export function createGate(cfg: GateConfig): http.Server {
           path === '/rata/login/options' ? await loginOptions() :
           path === '/rata/login/verify' ? await loginVerify(json) :
           path === '/rata/device-key' ? await registerDeviceKey(json, token) :
+          path === '/rata/invite' ? await createInvite(req, body, token) :
+          path === '/rata/join/options' ? await joinOptions(json) :
+          path === '/rata/join/verify' ? await joinVerify(json) :
           null;
         if (out === null) throw new HttpError(404, 'M_UNRECOGNIZED', '窓口がありません');
         sendJson(res, 200, out);

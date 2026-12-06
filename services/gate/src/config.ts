@@ -12,6 +12,8 @@ export interface GateConfig {
   synapse: string; // 中継先
   serverName: string;
   jwtSecret: Uint8Array;
+  registrationSecret?: string; // Synapse の registration_shared_secret（紹介リンクでの新規登録に使う。D-10）
+  maxUsers: number; // 管理者を除く人数の上限（R-18）
   dataFile: string;
 }
 
@@ -23,6 +25,14 @@ function readEnvFile(path: string): Record<string, string> {
     if (i > 0 && !line.trimStart().startsWith('#')) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
   }
   return out;
+}
+
+/** 生成済みの homeserver.yaml から registration_shared_secret を読む（開発用。本番は環境変数で渡す） */
+function readSharedSecret(root: string): string | undefined {
+  const file = join(root, 'server', 'synapse', 'homeserver.yaml');
+  if (!existsSync(file)) return undefined;
+  const m = /^registration_shared_secret:\s*(.+)$/m.exec(readFileSync(file, 'utf8'));
+  return m ? m[1].trim().replace(/^(['"])(.*)\1$/, '$2') : undefined;
 }
 
 /** リポジトリの場所。ビルド後のこのファイル（.gate-build/services/gate/src/config.js）から4つ上 */
@@ -45,6 +55,8 @@ export function loadConfig(root: string = REPO_ROOT): GateConfig {
     synapse: env.RATA_SYNAPSE ?? 'http://127.0.0.1:8008',
     serverName: env.RATA_SERVER_NAME ?? 'ratatoskr.local',
     jwtSecret: new TextEncoder().encode(secret),
+    registrationSecret: env.RATA_REGISTRATION_SECRET || readSharedSecret(root),
+    maxUsers: Number(env.RATA_MAX_USERS ?? 20),
     dataFile: join(root, 'server', 'data', 'gate.json'),
   };
 }

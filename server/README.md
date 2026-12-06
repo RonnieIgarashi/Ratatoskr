@@ -47,6 +47,7 @@ docker compose up -d
 cd ..
 npm run gate                                   # → http://localhost:5822/gate.html
 npm run gate:invite -- ronnie --out server/data/enroll-ronnie.txt   # passkey の登録用 URL（24時間・1回限り）
+npm run gate:invite -- --new ronnie --out server/data/join.txt     # ronnie からの紹介リンク（72時間・1回限り。新しい人が参加する）
 npm run gate:e2e                               # 通しテスト（仮の passkey で、登録〜署名つき送信〜拒否まで）
 ```
 

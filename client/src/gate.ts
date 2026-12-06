@@ -1,4 +1,5 @@
 // 関所の試しの画面（gate.html）。passkey の登録・ログイン → Synapse に JWT でログイン → 端末の鍵を登録 → 署名して送る、を順に試す。
+// 紹介リンク（#join=…）から開いたときは、ユーザー名を決めて passkey を作り、新しく参加する（R-01・D-10）。
 // 第0段階の確認用。送る本文は暗号化していない（暗号化は第1段階で Matrix の SDK を入れてから）。
 import { fromB64u, signRequest, toB64u, SIGN_ALG } from './core/signing.js';
 
@@ -6,7 +7,9 @@ interface Session { accessToken: string; userId: string; deviceId: string; key: 
 let session: Session | null = null;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const enrollCode = new URLSearchParams(location.hash.slice(1)).get('enroll');
+const hashParams = new URLSearchParams(location.hash.slice(1));
+const enrollCode = hashParams.get('enroll');
+const joinCode = hashParams.get('join');
 
 function log(text: string, kind: 'ok' | 'ng' | 'info' = 'info'): void {
   const li = document.createElement('li');
@@ -34,22 +37,59 @@ interface RequestJSON { challenge: string; allowCredentials?: CredDescJSON[]; [k
 
 const desc = (c: CredDescJSON): PublicKeyCredentialDescriptor => ({ ...c, id: fromB64u(c.id), transports: c.transports as AuthenticatorTransport[] | undefined });
 
+/** passkey を作り、関所に送る形（JSON）にする */
+async function createPasskey(o: CreationJSON) {
+  const cred = (await navigator.credentials.create({
+    publicKey: { ...(o as unknown as PublicKeyCredentialCreationOptions), challenge: fromB64u(o.challenge), user: { ...o.user, id: fromB64u(o.user.id) }, excludeCredentials: (o.excludeCredentials ?? []).map(desc) },
+  })) as PublicKeyCredential;
+  const r = cred.response as AuthenticatorAttestationResponse;
+  return {
+    id: cred.id, rawId: toB64u(cred.rawId), type: 'public-key',
+    response: { clientDataJSON: toB64u(r.clientDataJSON), attestationObject: toB64u(r.attestationObject), transports: r.getTransports?.() ?? [] },
+    clientExtensionResults: cred.getClientExtensionResults(), authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
+  };
+}
+
+async function join(): Promise<void> {
+  if (!joinCode) return;
+  const username = $<HTMLInputElement>('join-name').value.trim();
+  try {
+    const o = await post<CreationJSON>('/rata/join/options', { code: joinCode, username });
+    const response = await createPasskey(o);
+    const res = await post<{ userId: string; inviter: string }>('/rata/join/verify', { code: joinCode, username, response });
+    history.replaceState(null, '', location.pathname); // 使い終わった紹介リンクを URL から消す
+    $('join-area').hidden = true;
+    log(`${res.userId} として参加しました（${res.inviter} と Friend）。次は「passkey でログイン」`, 'ok');
+  } catch (e) {
+    log(`参加に失敗：${String(e)}`, 'ng');
+  }
+}
+
+async function createInvite(): Promise<void> {
+  if (!session) return;
+  try {
+    const path = '/rata/invite';
+    const body = new TextEncoder().encode('{}');
+    const headers: Record<string, string> = { authorization: `Bearer ${session.accessToken}`, 'content-type': 'application/json', ...(await signRequest(session.key.privateKey, 'POST', path, body, Date.now())) };
+    const r = await fetch(path, { method: 'POST', headers, body });
+    const j = (await r.json()) as { url?: string; expiresAt?: number; error?: string };
+    if (!r.ok) throw new Error(`${r.status} ${j.error ?? ''}`);
+    const out = $<HTMLInputElement>('invite-url');
+    out.value = j.url!;
+    out.hidden = false;
+    out.select();
+    log(`紹介リンクを作りました（${new Date(j.expiresAt!).toLocaleString('ja-JP')} まで）。相手にだけ渡してください`, 'ok');
+  } catch (e) {
+    log(`紹介リンクを作れませんでした：${String(e)}`, 'ng');
+  }
+}
+
 async function enroll(): Promise<void> {
   if (!enrollCode) return;
   try {
     const o = await post<CreationJSON>('/rata/enroll/options', { code: enrollCode });
-    const cred = (await navigator.credentials.create({
-      publicKey: { ...(o as unknown as PublicKeyCredentialCreationOptions), challenge: fromB64u(o.challenge), user: { ...o.user, id: fromB64u(o.user.id) }, excludeCredentials: (o.excludeCredentials ?? []).map(desc) },
-    })) as PublicKeyCredential;
-    const r = cred.response as AuthenticatorAttestationResponse;
-    const res = await post<{ username: string }>('/rata/enroll/verify', {
-      code: enrollCode,
-      response: {
-        id: cred.id, rawId: toB64u(cred.rawId), type: 'public-key',
-        response: { clientDataJSON: toB64u(r.clientDataJSON), attestationObject: toB64u(r.attestationObject), transports: r.getTransports?.() ?? [] },
-        clientExtensionResults: cred.getClientExtensionResults(), authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
-      },
-    });
+    const response = await createPasskey(o);
+    const res = await post<{ username: string }>('/rata/enroll/verify', { code: enrollCode, response });
     history.replaceState(null, '', location.pathname); // 使い終わった登録コードを URL から消す
     $('enroll').hidden = true;
     log(`@${res.username} の passkey を登録しました。次は「passkey でログイン」`, 'ok');
@@ -86,6 +126,7 @@ async function login(): Promise<void> {
     session = { accessToken: m.access_token, userId: m.user_id, deviceId: m.device_id, key };
     log('この端末の鍵を関所に登録しました（秘密鍵は取り出せません）', 'ok');
     $('who').textContent = `${m.user_id}（端末 ${m.device_id}）`;
+    $('invite-area').hidden = false;
     await loadRooms();
   } catch (e) {
     log(`ログインに失敗：${String(e)}`, 'ng');
@@ -127,6 +168,9 @@ async function send(signed: boolean): Promise<void> {
 }
 
 $('enroll').hidden = !enrollCode;
+$('join-area').hidden = !joinCode;
+$('join').addEventListener('click', () => void join());
+$('invite').addEventListener('click', () => void createInvite());
 $('enroll').addEventListener('click', () => void enroll());
 $('login').addEventListener('click', () => void login());
 $('send-signed').addEventListener('click', () => void send(true));
