@@ -1,7 +1,11 @@
 // R-14 入力欄の Enter の扱い。
-// 日本語入力の変換確定の Enter では絶対に送信しない。Enter で送信か、Ctrl+Enter で送信かを選べる。
+// 日本語入力の変換確定の Enter では絶対に送信しない。送信は Shift+Enter（既定）・Enter・Ctrl+Enter から選べる。
 
-export type SendKey = 'enter' | 'ctrl-enter';
+export type SendKey = 'shift-enter' | 'enter' | 'ctrl-enter';
+
+export function parseSendKey(v: string | null): SendKey {
+  return v === 'enter' || v === 'ctrl-enter' ? v : 'shift-enter';
+}
 
 export interface KeyInput {
   key: string;
@@ -24,5 +28,6 @@ export function keyAction(e: KeyInput, setting: SendKey): KeyAction {
     if (e.shiftKey) return 'newline';
     return mod ? 'newline' : 'send';
   }
+  if (setting === 'shift-enter') return e.shiftKey ? 'send' : 'newline';
   return mod ? 'send' : 'newline';
 }

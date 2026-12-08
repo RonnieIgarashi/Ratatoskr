@@ -1,27 +1,29 @@
-// 画面の組み立て。いまはデモ用の窓口（MockGateway）で動く。Matrix の窓口は第1段階で差し替える。
+// 画面の組み立て。関所から開いたときは Matrix の窓口、それ以外（npm run serve や ?demo）はデモ用の窓口で動く。
 // 文字列はすべて textContent で入れる（innerHTML を使わない。受け取ったメッセージを HTML として解釈させないため）。
 
-import { keyAction, type SendKey } from './core/compose.js';
+import { keyAction, parseSendKey, type SendKey } from './core/compose.js';
 import { RELATION_LABEL, relationOf } from './core/relations.js';
 import { DELETE_CONFIRM_MESSAGE, decideDelete, remainingLabel } from './core/retention.js';
 import { NONHUMAN_LABEL, badgeFor, botsInRoom } from './core/sender.js';
 import type { Room, Space } from './core/types.js';
 import { MockGateway } from './gateway/mock.js';
+import { MatrixGateway } from './gateway/matrix.js';
 import type { ChatGateway } from './gateway/types.js';
+import { clearSession, loadSession, login, type Session } from './session.js';
 
-const gw: ChatGateway = new MockGateway();
+let gw: ChatGateway;
 
 const state = {
-  spaceId: gw.spaces()[0]?.id ?? '',
+  spaceId: '',
   roomId: '',
   sendKey: loadSendKey(),
 };
 
 function loadSendKey(): SendKey {
   try {
-    return localStorage.getItem('rata.sendKey') === 'ctrl-enter' ? 'ctrl-enter' : 'enter';
+    return parseSendKey(localStorage.getItem('rata.sendKey'));
   } catch {
-    return 'enter';
+    return parseSendKey(null);
   }
 }
 
@@ -118,8 +120,9 @@ function renderChat(): void {
     const row = el('div', 'msg' + (mine ? ' is-mine' : ''));
     const head = el('div', 'msg-head');
     head.append(el('span', 'msg-name', sender?.displayName ?? m.sender));
-    if (!mine && sender?.kind === 'human') {
-      const rel = relationOf(gw.me, m.sender, gw.referrals());
+    const referrals = gw.referrals();
+    if (!mine && referrals && sender?.kind === 'human') {
+      const rel = relationOf(gw.me, m.sender, referrals);
       if (rel !== 'self') head.append(el('span', `signal signal-${rel}`, RELATION_LABEL[rel]));
     }
     head.append(el('time', 'msg-time', new Date(m.sentAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })));
@@ -138,15 +141,22 @@ function render(): void {
   renderSpaces();
   renderRooms();
   renderChat();
+  $('delete-room').hidden = !gw.canDelete;
   ($('send-key') as HTMLSelectElement).value = state.sendKey;
 }
 
-function sendCurrent(): void {
+async function sendCurrent(): Promise<void> {
   const input = $('composer') as HTMLTextAreaElement;
   const body = input.value.trim();
   if (!body || !state.roomId) return;
-  gw.send(state.roomId, body);
   input.value = '';
+  $('send-error').textContent = '';
+  try {
+    await gw.send(state.roomId, body);
+  } catch (e) {
+    input.value = input.value || body; // 送れなかった文章は消さない
+    $('send-error').textContent = `送れませんでした：${String(e)}`;
+  }
   renderChat();
 }
 
@@ -156,19 +166,19 @@ function bind(): void {
     const action = keyAction(e, state.sendKey);
     if (action === 'send') {
       e.preventDefault();
-      sendCurrent();
-    } else if (action === 'newline' && state.sendKey === 'enter' && (e.ctrlKey || e.metaKey)) {
-      // Enter 送信の設定で Ctrl+Enter を押したときも改行にする
+      void sendCurrent();
+    } else if (action === 'newline' && state.sendKey !== 'ctrl-enter' && (e.ctrlKey || e.metaKey)) {
+      // Ctrl+Enter が送信ではない設定でも、押したら改行にする
       e.preventDefault();
       const { selectionStart: s, selectionEnd: t, value } = input;
       input.value = value.slice(0, s) + '\n' + value.slice(t);
       input.selectionStart = input.selectionEnd = s + 1;
     }
   });
-  $('send').addEventListener('click', sendCurrent);
+  $('send').addEventListener('click', () => void sendCurrent());
 
   $('send-key').addEventListener('change', (e) => {
-    state.sendKey = (e.target as HTMLSelectElement).value === 'ctrl-enter' ? 'ctrl-enter' : 'enter';
+    state.sendKey = parseSendKey((e.target as HTMLSelectElement).value);
     saveSendKey(state.sendKey);
   });
 
@@ -189,6 +199,67 @@ function registerServiceWorker(): void {
   navigator.serviceWorker.register('./sw.js').catch(() => undefined);
 }
 
-bind();
-render();
-registerServiceWorker();
+function show(next: ChatGateway): void {
+  gw = next;
+  state.spaceId = gw.spaces()[0]?.id ?? '';
+  render();
+}
+
+/** 同期の知らせが続けて来ても、描き直しは1フレームに1回 */
+let queued = false;
+function scheduleRender(): void {
+  if (queued || !gw) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    render();
+  });
+}
+
+async function signOut(): Promise<void> {
+  await clearSession();
+  location.reload();
+}
+
+async function connect(session: Session): Promise<void> {
+  const matrix = await MatrixGateway.start(session, scheduleRender, () => void signOut());
+  $('login-screen').hidden = true;
+  $('me').textContent = session.userId;
+  $('account').hidden = false;
+  $('logout').addEventListener('click', () => {
+    if (!window.confirm('ログアウトすると、この端末の暗号の鍵も消え、過去のメッセージは読めなくなります。ログアウトしますか？')) return;
+    // 関所に届かなくても、この端末の状態は消す
+    void matrix.logout().catch(() => undefined).then(signOut);
+  });
+  show(matrix);
+}
+
+function showLogin(message = ''): void {
+  $('login-screen').hidden = false;
+  $('login-error').textContent = message;
+}
+
+async function main(): Promise<void> {
+  bind();
+  registerServiceWorker();
+  const demo = new URLSearchParams(location.search).has('demo') || !(await fetch('/_matrix/client/versions').then((r) => r.ok, () => false));
+  if (demo) {
+    $('demo-note').hidden = false;
+    show(new MockGateway());
+    return;
+  }
+  const button = $('login') as HTMLButtonElement;
+  button.addEventListener('click', () => {
+    button.disabled = true; // passkey の確認中にもう一度押せないようにする
+    $('login-error').textContent = '';
+    void login()
+      .then(connect)
+      .catch((e) => showLogin(`ログインできませんでした：${String(e)}`))
+      .finally(() => (button.disabled = false));
+  });
+  const saved = await loadSession();
+  if (!saved) return showLogin();
+  await connect(saved).catch((e) => showLogin(`つなぎ直せませんでした：${String(e)}`));
+}
+
+void main();

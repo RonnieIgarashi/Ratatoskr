@@ -6,11 +6,13 @@ import type { Account, Message, Referral, Room, Space, UserId } from '../core/ty
 export interface ChatGateway {
   readonly me: UserId;
   accounts(): ReadonlyMap<UserId, Account>;
-  referrals(): readonly Referral[];
+  /** null は、紹介の記録がまだ分からない（Friend／Linked を表示しない） */
+  referrals(): readonly Referral[] | null;
+  readonly canDelete: boolean;
   spaces(): readonly Space[];
   rooms(spaceId: string): readonly Room[];
   messages(roomId: string): readonly Message[];
-  send(roomId: string, body: string): Message;
+  send(roomId: string, body: string): Message | Promise<void>;
   /** 参加者による削除（R-05）。確認済みであることを呼び出し側が保証する。 */
   deleteRoomHistory(roomId: string): void;
 }

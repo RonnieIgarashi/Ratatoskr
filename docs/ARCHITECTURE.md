@@ -5,7 +5,7 @@
    ブラウザ（Brave・Chrome・Firefox・Tor Browser）
    └─ Ratatoskr の画面（PWA）  client/
         ├─ core/     判定・計算（Friend／Linked、保持、非人間マーク、Enter）…テストで守る
-        ├─ gateway/  チャットの窓口（いまは mock、第1段階で Matrix）
+        ├─ gateway/  チャットの窓口（matrix：関所経由の本番／mock：デモ）
         └─ 暗号化・復号は端末の中だけ（Matrix の vodozemac）
                 │  HTTPS（中身は端末間暗号化済み）
                 ▼

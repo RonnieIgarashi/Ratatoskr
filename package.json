@@ -6,8 +6,8 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "watch": "tsc -p tsconfig.json --watch",
+    "build": "tsc -p tsconfig.json --noEmit && node tools/build.mjs",
+    "watch": "node tools/build.mjs --watch",
     "test": "tsc -p tsconfig.test.json && node --test \".test-build/tests/*.test.js\"",
     "trace": "node tools/check_trace.mjs",
     "check": "npm run build && npm run gate:build && npm test && npm run trace",
@@ -19,10 +19,12 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.4",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.3"
   },
   "dependencies": {
     "@simplewebauthn/server": "^14.1.0",
-    "jose": "^6.3.0"
+    "jose": "^6.3.0",
+    "matrix-js-sdk": "^45.2.0"
   }
 }

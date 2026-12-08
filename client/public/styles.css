@@ -130,3 +130,10 @@ body {
   .msg { max-width: 92%; }
   .chat-head, .log, .notices, .composer { padding-left: 16px; padding-right: 16px; }
 }
+
+[hidden] { display: none !important; }
+.login-screen { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; padding: 1rem; background: #1f2a24; color: #fff; text-align: center; }
+.login-screen button, .account button { font: inherit; padding: .5rem 1rem; border-radius: 8px; cursor: pointer; }
+.account { display: flex; flex-direction: column; gap: .25rem; margin-top: .5rem; font-size: .8rem; word-break: break-all; }
+.send-error { margin: 0; padding: 0 1rem; color: #c0392b; font-size: .85rem; }
+.send-error:empty { display: none; }

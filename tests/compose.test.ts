@@ -1,7 +1,7 @@
 // R-14 Enter の扱い
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { keyAction, type KeyInput } from '../client/src/core/compose.js';
+import { keyAction, parseSendKey, type KeyInput } from '../client/src/core/compose.js';
 
 const key = (over: Partial<KeyInput> = {}): KeyInput => ({
   key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, isComposing: false, ...over,
@@ -25,6 +25,20 @@ test('R-14 Ctrl+Enter 送信の設定：Enter で改行、Ctrl+Enter で送信',
   assert.equal(keyAction(key(), 'ctrl-enter'), 'newline');
   assert.equal(keyAction(key({ ctrlKey: true }), 'ctrl-enter'), 'send');
   assert.equal(keyAction(key({ metaKey: true }), 'ctrl-enter'), 'send');
+});
+
+test('R-14 Shift+Enter 送信の設定：Enter で改行、Shift+Enter で送信', () => {
+  assert.equal(keyAction(key(), 'shift-enter'), 'newline');
+  assert.equal(keyAction(key({ shiftKey: true }), 'shift-enter'), 'send');
+  assert.equal(keyAction(key({ ctrlKey: true }), 'shift-enter'), 'newline');
+  assert.equal(keyAction(key({ shiftKey: true, isComposing: true }), 'shift-enter'), 'default');
+});
+
+test('R-14 送信キーの既定は Shift+Enter。選んだ設定は引き継ぐ', () => {
+  assert.equal(parseSendKey(null), 'shift-enter');
+  assert.equal(parseSendKey('unknown'), 'shift-enter');
+  assert.equal(parseSendKey('enter'), 'enter');
+  assert.equal(parseSendKey('ctrl-enter'), 'ctrl-enter');
 });
 
 test('Enter 以外のキーは何もしない', () => {

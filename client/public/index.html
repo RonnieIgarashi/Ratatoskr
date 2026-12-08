@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'; base-uri 'none'">
   <title>Ratatoskr</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -28,11 +28,16 @@
       <footer class="sidebar-foot">
         <label class="setting">送信キー
           <select id="send-key">
+            <option value="shift-enter">Shift+Enter で送信（Enter で改行）</option>
             <option value="enter">Enter で送信（Shift+Enter で改行）</option>
             <option value="ctrl-enter">Ctrl+Enter で送信（Enter で改行）</option>
           </select>
         </label>
-        <p class="demo-note">デモ表示中（サーバー未接続・人物は架空）</p>
+        <div id="account" class="account" hidden>
+          <span id="me"></span>
+          <button id="logout" type="button">ログアウト</button>
+        </div>
+        <p id="demo-note" class="demo-note" hidden>デモ表示中（サーバー未接続・人物は架空）</p>
       </footer>
     </aside>
 
@@ -43,11 +48,17 @@
       </header>
       <div id="room-notices" class="notices"></div>
       <div id="log" class="log" aria-live="polite"></div>
+      <p id="send-error" class="send-error" role="alert"></p>
       <div class="composer">
         <textarea id="composer" rows="2" placeholder="メッセージを入力" aria-label="メッセージ"></textarea>
         <button id="send" type="button">送信</button>
       </div>
     </main>
+  </div>
+  <div id="login-screen" class="login-screen" hidden>
+    <h1>🐿️ Ratatoskr</h1>
+    <button id="login" type="button">passkey でログイン</button>
+    <p id="login-error" role="alert"></p>
   </div>
   <script type="module" src="js/app.js"></script>
 </body>

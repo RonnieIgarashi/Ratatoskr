@@ -2,6 +2,7 @@
 // 紹介リンク（#join=…）から開いたときは、ユーザー名を決めて passkey を作り、新しく参加する（R-01・D-10）。
 // 第0段階の確認用。送る本文は暗号化していない（暗号化は第1段階で Matrix の SDK を入れてから）。
 import { fromB64u, signRequest, toB64u, SIGN_ALG } from './core/signing.js';
+import { desc, passkeyLogin, post } from './passkey.js';
 
 interface Session { accessToken: string; userId: string; deviceId: string; key: CryptoKeyPair }
 let session: Session | null = null;
@@ -18,24 +19,10 @@ function log(text: string, kind: 'ok' | 'ng' | 'info' = 'info'): void {
   $('log').prepend(li);
 }
 
-async function post<T>(path: string, body: unknown, token?: string): Promise<T> {
-  const r = await fetch(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
-  });
-  const j = (await r.json()) as T & { error?: string };
-  if (!r.ok) throw new Error(`${r.status} ${j.error ?? ''}`);
-  return j;
-}
-
 // ---- passkey（WebAuthn）の JSON と ArrayBuffer の変換 ----
 
 interface CredDescJSON { id: string; type: 'public-key'; transports?: string[] }
 interface CreationJSON { challenge: string; user: { id: string; name: string; displayName: string }; excludeCredentials?: CredDescJSON[]; [k: string]: unknown }
-interface RequestJSON { challenge: string; allowCredentials?: CredDescJSON[]; [k: string]: unknown }
-
-const desc = (c: CredDescJSON): PublicKeyCredentialDescriptor => ({ ...c, id: fromB64u(c.id), transports: c.transports as AuthenticatorTransport[] | undefined });
 
 /** passkey を作り、関所に送る形（JSON）にする */
 async function createPasskey(o: CreationJSON) {
@@ -100,18 +87,7 @@ async function enroll(): Promise<void> {
 
 async function login(): Promise<void> {
   try {
-    const o = await post<RequestJSON>('/rata/login/options', {});
-    const cred = (await navigator.credentials.get({
-      publicKey: { ...(o as unknown as PublicKeyCredentialRequestOptions), challenge: fromB64u(o.challenge), allowCredentials: (o.allowCredentials ?? []).map(desc) },
-    })) as PublicKeyCredential;
-    const r = cred.response as AuthenticatorAssertionResponse;
-    const pass = await post<{ jwt: string; ticket: string; userId: string }>('/rata/login/verify', {
-      response: {
-        id: cred.id, rawId: toB64u(cred.rawId), type: 'public-key',
-        response: { clientDataJSON: toB64u(r.clientDataJSON), authenticatorData: toB64u(r.authenticatorData), signature: toB64u(r.signature), userHandle: r.userHandle ? toB64u(r.userHandle) : undefined },
-        clientExtensionResults: cred.getClientExtensionResults(), authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
-      },
-    });
+    const pass = await passkeyLogin();
     log(`passkey で ${pass.userId} と確かめました`, 'ok');
 
     const m = await post<{ access_token: string; user_id: string; device_id: string }>('/_matrix/client/v3/login', {

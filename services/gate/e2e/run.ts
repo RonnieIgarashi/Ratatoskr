@@ -6,6 +6,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
+import { createClient } from 'matrix-js-sdk';
+import { signingFetch } from '../../../client/src/core/signedfetch.js';
 import { SIGN_ALG, signRequest, HEADER_TS, HEADER_SIG } from '../../../client/src/core/signing.js';
 import { loadConfig } from '../src/config.js';
 import { createGate } from '../src/gate.js';
@@ -36,6 +38,14 @@ async function call(method: string, path: string, opt: { body?: unknown; raw?: U
   let json: Record<string, unknown> = {};
   try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* JSON 以外 */ }
   return { status: r.status, json };
+}
+
+async function until(cond: () => boolean, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('待っても状態が変わりません');
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 const auth = new SoftAuthenticator(cfg.origin, cfg.rpId);
@@ -161,6 +171,35 @@ try {
   const fml = await call('POST', '/_matrix/client/v3/login', { body: { type: 'org.matrix.login.jwt', token: flv.json.jwt, initial_device_display_name: 'gate e2e friend' } });
   check('招かれた人は JWT で Synapse にログインできる', fml.status === 200, String(fml.json.user_id ?? fml.json.error));
   if (fml.status === 200) tokens.push(String(fml.json.access_token));
+
+  // 画面と同じ作り：Matrix の SDK に署名つきの fetch を差し込み、暗号化した部屋に送る（R-03・R-11・D-07）
+  const rejected: string[] = [];
+  const signed = signingFetch(key.privateKey, async (u, i) => {
+    const r = await fetch(u, i);
+    if (r.status === 403) rejected.push(`${i?.method} ${new URL(String(u)).pathname}`);
+    return r;
+  });
+  const client = createClient({ baseUrl: base, accessToken: token, userId, deviceId, fetchFn: signed });
+  try {
+    await client.initRustCrypto({ useIndexedDB: false });
+    await client.startClient({ initialSyncLimit: 5 });
+    await until(() => ['PREPARED', 'SYNCING'].includes(client.getSyncState() ?? ''));
+    const { room_id } = await client.createRoom({
+      name: '自動テスト（暗号化）',
+      initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }],
+    });
+    await until(() => !!client.getRoom(room_id)?.hasEncryptionStateEvent());
+    const sent = await client.sendTextMessage(room_id, '（SDK の自動テスト）暗号化して送りました');
+    const raw = await call('GET', `/_matrix/client/v3/rooms/${encodeURIComponent(room_id)}/event/${encodeURIComponent(sent.event_id)}`, { token });
+    check('SDK の送信は、署名つきで関所を通り、サーバーには暗号文だけが届く', raw.json.type === 'm.room.encrypted' && !JSON.stringify(raw.json).includes('暗号化して送りました'), String(raw.json.type));
+    await client.leave(room_id);
+    await client.forget(room_id);
+    check('SDK が内部で出す書き込みも、すべて署名で通る', rejected.length === 0, rejected.join(' / '));
+  } catch (e) {
+    check('SDK で暗号化して送れる', false, `${String(e)} ${rejected.join(' / ')}`);
+  } finally {
+    client.stopClient();
+  }
 
   // 後片付けのために、署名つきでログアウト
   const lp = '/_matrix/client/v3/logout';

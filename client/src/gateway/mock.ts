@@ -8,6 +8,7 @@ const HOUR = 3_600_000;
 
 export class MockGateway implements ChatGateway {
   readonly me: UserId = '@me:ratatoskr.local';
+  readonly canDelete = true;
   private readonly accountMap = new Map<UserId, Account>();
   private readonly referralList: Referral[] = [];
   private readonly spaceList: Space[] = [];
