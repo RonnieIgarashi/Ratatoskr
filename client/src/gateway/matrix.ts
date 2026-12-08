@@ -3,18 +3,23 @@
 import { ClientEvent, HttpApiEvent, MatrixEventEvent, RoomEvent, SyncState, createClient, type MatrixClient } from 'matrix-js-sdk';
 import { signingFetch } from '../core/signedfetch.js';
 import { toMessage } from '../core/timeline.js';
+import type { GeneratedSecretStorageKey } from 'matrix-js-sdk/lib/crypto-api/index.js';
+import type { BackupState } from '../core/backup.js';
 import type { Account, Message, Room, Space, UserId } from '../core/types.js';
 import type { Session } from '../session.js';
+import { backupState, newRecoveryKey, restoreBackup, secretKeyHolder, setupBackup, type SecretKeyHolder } from './backup.js';
 import type { ChatGateway } from './types.js';
 
 const SPACE: Space = { id: 'main', name: 'Ratatoskr', mode: 'kept' };
 
 export class MatrixGateway implements ChatGateway {
   readonly canDelete = false; // 履歴の削除（R-05）は第2段階
-  private constructor(private readonly client: MatrixClient, readonly me: UserId, private readonly cryptoPrefix: string) {}
+  private constructor(private readonly client: MatrixClient, readonly me: UserId, private readonly cryptoPrefix: string, private readonly holder: SecretKeyHolder) {}
 
   static async start(session: Session, onChange: () => void, onSignedOut: () => void): Promise<MatrixGateway> {
+    const holder = secretKeyHolder();
     const client = createClient({
+      cryptoCallbacks: holder.callbacks,
       baseUrl: location.origin,
       accessToken: session.accessToken,
       userId: session.userId,
@@ -26,6 +31,7 @@ export class MatrixGateway implements ChatGateway {
     await client.initRustCrypto({ useIndexedDB: typeof indexedDB !== 'undefined', cryptoDatabasePrefix: prefix });
     client.on(RoomEvent.Timeline, onChange);
     client.on(RoomEvent.Name, onChange);
+    client.on(ClientEvent.AccountData, onChange); // 別の端末で回復キーを作ったとき（R-20）
     client.on(RoomEvent.MyMembership, onChange);
     client.on(MatrixEventEvent.Decrypted, onChange);
     client.on(ClientEvent.Sync, (state) => {
@@ -33,7 +39,7 @@ export class MatrixGateway implements ChatGateway {
     });
     client.on(HttpApiEvent.SessionLoggedOut, onSignedOut);
     await client.startClient({ initialSyncLimit: 30 });
-    return new MatrixGateway(client, session.userId, prefix);
+    return new MatrixGateway(client, session.userId, prefix, holder);
   }
 
   accounts(): ReadonlyMap<UserId, Account> {
@@ -69,6 +75,20 @@ export class MatrixGateway implements ChatGateway {
   }
   deleteRoomHistory(): void {
     throw new Error('履歴の削除はまだ使えません');
+  }
+
+  // R-20 鍵のバックアップと復元
+  backupState(): Promise<BackupState> {
+    return backupState(this.client);
+  }
+  newRecoveryKey(): Promise<GeneratedSecretStorageKey> {
+    return newRecoveryKey(this.client);
+  }
+  setupBackup(key: GeneratedSecretStorageKey): Promise<void> {
+    return setupBackup(this.client, this.holder, key);
+  }
+  restoreBackup(recoveryKey: string): Promise<number> {
+    return restoreBackup(this.client, this.holder, recoveryKey);
   }
 
   /** ログアウト。この端末のトークンと暗号の鍵を消す */

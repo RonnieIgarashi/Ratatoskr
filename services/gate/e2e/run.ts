@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createClient } from 'matrix-js-sdk';
+import { backupState, newRecoveryKey, restoreBackup, secretKeyHolder, setupBackup } from '../../../client/src/gateway/backup.js';
 import { signingFetch } from '../../../client/src/core/signedfetch.js';
 import { SIGN_ALG, signRequest, HEADER_TS, HEADER_SIG } from '../../../client/src/core/signing.js';
 import { loadConfig } from '../src/config.js';
@@ -48,6 +49,17 @@ async function until(cond: () => boolean, ms = 15_000): Promise<void> {
   }
 }
 
+// Synapse のログインには回数制限がある。制限は緩めず、言われた時間だけ待ってやり直す
+async function matrixLogin(body: () => Promise<Record<string, unknown>>) {
+  for (let i = 0; ; i += 1) {
+    const r = await call('POST', '/_matrix/client/v3/login', { body: await body() });
+    if (r.status !== 429 || i >= 5) return r;
+    const wait = Number(r.json.retry_after_ms ?? 60_000) + 1000;
+    console.log(`回数制限のため ${Math.ceil(wait / 1000)} 秒待ちます`);
+    await new Promise((done) => setTimeout(done, wait));
+  }
+}
+
 const auth = new SoftAuthenticator(cfg.origin, cfg.rpId);
 const tokens: string[] = [];
 const newUser = 'e2e-' + Math.random().toString(36).slice(2, 8);
@@ -73,7 +85,18 @@ try {
   check('同じ challenge でのログインは2回目から通らない', replayLogin.status === 403);
 
   // 3. 関所を通して Synapse に JWT でログイン
-  const ml = await call('POST', '/_matrix/client/v3/login', { body: { type: 'org.matrix.login.jwt', token: lv.json.jwt, initial_device_display_name: 'gate e2e' } });
+  let first: Record<string, unknown> | undefined = lv.json;
+  let firstTicket: unknown;
+  const ml = await matrixLogin(async () => {
+    if (!first) {
+      const o = await call('POST', '/rata/login/options', { body: {} });
+      first = (await call('POST', '/rata/login/verify', { body: { response: auth.get(o.json as never) } })).json;
+    }
+    const { jwt, ticket } = first;
+    first = undefined;
+    firstTicket = ticket;
+    return { type: 'org.matrix.login.jwt', token: jwt, initial_device_display_name: 'gate e2e' };
+  });
   check('関所を通して Synapse に JWT でログインできる', ml.status === 200, String(ml.json.device_id ?? ml.json.error));
   const token = String(ml.json.access_token);
   const deviceId = String(ml.json.device_id);
@@ -93,9 +116,9 @@ try {
   // 5. 端末の鍵を登録
   const key = (await crypto.subtle.generateKey(SIGN_ALG, false, ['sign', 'verify'])) as CryptoKeyPair;
   const publicKeyJwk = await crypto.subtle.exportKey('jwk', key.publicKey);
-  const dk = await call('POST', '/rata/device-key', { body: { ticket: lv.json.ticket, publicKeyJwk }, token });
+  const dk = await call('POST', '/rata/device-key', { body: { ticket: firstTicket, publicKeyJwk }, token });
   check('券を使って端末の鍵を登録できる', dk.status === 200, JSON.stringify(dk.json));
-  const dk2 = await call('POST', '/rata/device-key', { body: { ticket: lv.json.ticket, publicKeyJwk }, token });
+  const dk2 = await call('POST', '/rata/device-key', { body: { ticket: firstTicket, publicKeyJwk }, token });
   check('券は1回限り', dk2.status === 403);
   const withD = await call('POST', '/rata/device-key', { body: { ticket: 'x', publicKeyJwk: { ...publicKeyJwk, d: 'secret' } }, token });
   check('秘密鍵を含む鍵は受け付けない', withD.status === 403 || withD.status === 400);
@@ -168,7 +191,19 @@ try {
   const flo = await call('POST', '/rata/login/options', { body: {} });
   const flv = await call('POST', '/rata/login/verify', { body: { response: friend.get(flo.json as never) } });
   check('招かれた人は passkey でログインできる', flv.status === 200 && flv.json.userId === `@${newUser}:${cfg.serverName}`, String(flv.json.userId ?? flv.json.error));
-  const fml = await call('POST', '/_matrix/client/v3/login', { body: { type: 'org.matrix.login.jwt', token: flv.json.jwt, initial_device_display_name: 'gate e2e friend' } });
+  let friendTicket = flv.json.ticket;
+  let friendJwt = flv.json.jwt;
+  const fml = await matrixLogin(async () => {
+    if (!friendJwt) {
+      const o = await call('POST', '/rata/login/options', { body: {} });
+      const v = await call('POST', '/rata/login/verify', { body: { response: friend.get(o.json as never) } });
+      friendJwt = v.json.jwt;
+      friendTicket = v.json.ticket;
+    }
+    const token = friendJwt;
+    friendJwt = undefined;
+    return { type: 'org.matrix.login.jwt', token, initial_device_display_name: 'gate e2e friend' };
+  });
   check('招かれた人は JWT で Synapse にログインできる', fml.status === 200, String(fml.json.user_id ?? fml.json.error));
   if (fml.status === 200) tokens.push(String(fml.json.access_token));
 
@@ -199,6 +234,71 @@ try {
     check('SDK で暗号化して送れる', false, `${String(e)} ${rejected.join(' / ')}`);
   } finally {
     client.stopClient();
+  }
+
+  // 鍵のバックアップと復元（R-20）。招かれた人（鍵のまだないアカウント）の端末2台で確かめる
+  if (fml.status === 200) {
+    const clients: ReturnType<typeof createClient>[] = [];
+    // 端末の鍵を登録して、画面と同じ作りの SDK を立てる
+    const device = async (ticket: unknown, login: Record<string, unknown>) => {
+      const k = (await crypto.subtle.generateKey(SIGN_ALG, false, ['sign', 'verify'])) as CryptoKeyPair;
+      await call('POST', '/rata/device-key', { body: { ticket, publicKeyJwk: await crypto.subtle.exportKey('jwk', k.publicKey) }, token: String(login.access_token) });
+      const holder = secretKeyHolder();
+      const c = createClient({
+        baseUrl: base, accessToken: String(login.access_token), userId: String(login.user_id), deviceId: String(login.device_id),
+        fetchFn: signingFetch(k.privateKey, fetch), cryptoCallbacks: holder.callbacks,
+      });
+      clients.push(c);
+      await c.initRustCrypto({ useIndexedDB: false });
+      await c.startClient({ initialSyncLimit: 10 });
+      await until(() => ['PREPARED', 'SYNCING'].includes(c.getSyncState() ?? ''));
+      return { c, holder };
+    };
+    try {
+      const one = await device(friendTicket, fml.json);
+      check('バックアップのないアカウントでは、設定をすすめる', (await backupState(one.c)) === 'setup');
+      // Element のように、署名の鍵だけを作って回復キーを作らない状態にする（PM-20261209-1）
+      await one.c.getCrypto()!.bootstrapCrossSigning({ authUploadDeviceSigningKeys: async (send) => { await send(null); } });
+      let ticket: unknown;
+      const l = await matrixLogin(async () => {
+        // JWT と券は期限が短いので、待ったあとは取り直す
+        const o = await call('POST', '/rata/login/options', { body: {} });
+        const v = await call('POST', '/rata/login/verify', { body: { response: friend.get(o.json as never) } });
+        ticket = v.json.ticket;
+        return { type: 'org.matrix.login.jwt', token: v.json.jwt, initial_device_display_name: 'gate e2e friend 2' };
+      });
+      check('2台目の端末でログインできる', l.status === 200, String(l.json.error ?? ''));
+      if (l.status === 200) {
+        tokens.push(String(l.json.access_token));
+        const two = await device(ticket, l.json);
+        check('PM-20261209-1 署名の鍵がほかの端末にだけあると、ここでは設定させない', (await backupState(two.c)) === 'elsewhere');
+        const recovery = await newRecoveryKey(one.c);
+        await setupBackup(one.c, one.holder, recovery);
+        const { room_id } = await one.c.createRoom({
+          initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }],
+        });
+        await until(() => !!one.c.getRoom(room_id)?.hasEncryptionStateEvent());
+        const sent = await one.c.sendTextMessage(room_id, '復元できるかのテスト');
+        let uploaded = 0;
+        for (let i = 0; i < 60 && uploaded === 0; i += 1) {
+          await new Promise((r) => setTimeout(r, 500));
+          uploaded = Number((await call('GET', '/_matrix/client/v3/room_keys/version', { token: String(fml.json.access_token) })).json.count ?? 0);
+        }
+        check('回復キーで設定すると、部屋の鍵がサーバーにバックアップされる', uploaded > 0 && (await backupState(one.c)) === 'ready', `${uploaded} 件`);
+        one.c.stopClient();
+        await until(() => !!two.c.getAccountData('m.secret_storage.default_key' as never));
+        check('回復キーができると、2台目の端末では復元をすすめる', (await backupState(two.c)) === 'restore');
+        const refused = await restoreBackup(two.c, two.holder, 'EsTa wrong key').then(() => false, () => true);
+        check('違う回復キーは受け付けない', refused);
+        const imported = await restoreBackup(two.c, two.holder, recovery.encodedPrivateKey!);
+        await until(() => two.c.getRoom(room_id)?.findEventById(sent.event_id!)?.getContent().body === '復元できるかのテスト');
+        check('正しい回復キーで、過去のメッセージが読めるようになる（R-20・PM-20261208-1）', imported > 0 && (await backupState(two.c)) === 'ready', `${imported} 件`);
+      }
+    } catch (e) {
+      check('鍵のバックアップと復元ができる', false, String(e));
+    } finally {
+      for (const c of clients) c.stopClient();
+    }
   }
 
   // 後片付けのために、署名つきでログアウト

@@ -28,11 +28,15 @@
       <footer class="sidebar-foot">
         <label class="setting">送信キー
           <select id="send-key">
+            <option value="ctrl-enter">Ctrl+Enter で送信（Enter で改行）</option>
             <option value="shift-enter">Shift+Enter で送信（Enter で改行）</option>
             <option value="enter">Enter で送信（Shift+Enter で改行）</option>
-            <option value="ctrl-enter">Ctrl+Enter で送信（Enter で改行）</option>
           </select>
         </label>
+        <div id="backup-warn" class="backup-warn" hidden>
+          <p id="backup-text"></p>
+          <button id="backup-open" type="button"></button>
+        </div>
         <div id="account" class="account" hidden>
           <span id="me"></span>
           <button id="logout" type="button">ログアウト</button>
@@ -55,6 +59,20 @@
       </div>
     </main>
   </div>
+  <dialog id="backup-dialog" class="backup-dialog">
+    <h2>鍵のバックアップ</h2>
+    <div id="backup-setup">
+      <p>下の回復キーを、パスワード管理アプリなどに保存してください。新しい端末で過去のメッセージを読むときに使います。失くすと、運営でも復元できません。</p>
+      <code id="backup-key"></code>
+      <label><input id="backup-saved" type="checkbox"> 回復キーを保存しました</label>
+    </div>
+    <div id="backup-restore">
+      <label>回復キー<input id="backup-input" type="password" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <p id="backup-status" role="status"></p>
+    <button id="backup-run" type="button"></button>
+    <button id="backup-close" type="button">閉じる</button>
+  </dialog>
   <div id="login-screen" class="login-screen" hidden>
     <h1>🐿️ Ratatoskr</h1>
     <button id="login" type="button">passkey でログイン</button>

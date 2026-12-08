@@ -34,11 +34,11 @@ test('R-14 Shift+Enter 送信の設定：Enter で改行、Shift+Enter で送信
   assert.equal(keyAction(key({ shiftKey: true, isComposing: true }), 'shift-enter'), 'default');
 });
 
-test('R-14 送信キーの既定は Shift+Enter。選んだ設定は引き継ぐ', () => {
-  assert.equal(parseSendKey(null), 'shift-enter');
-  assert.equal(parseSendKey('unknown'), 'shift-enter');
+test('R-14 送信キーの既定は Ctrl+Enter。選んだ設定は引き継ぐ', () => {
+  assert.equal(parseSendKey(null), 'ctrl-enter');
+  assert.equal(parseSendKey('unknown'), 'ctrl-enter');
   assert.equal(parseSendKey('enter'), 'enter');
-  assert.equal(parseSendKey('ctrl-enter'), 'ctrl-enter');
+  assert.equal(parseSendKey('shift-enter'), 'shift-enter');
 });
 
 test('Enter 以外のキーは何もしない', () => {

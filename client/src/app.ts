@@ -1,10 +1,12 @@
 // 画面の組み立て。関所から開いたときは Matrix の窓口、それ以外（npm run serve や ?demo）はデモ用の窓口で動く。
 // 文字列はすべて textContent で入れる（innerHTML を使わない。受け取ったメッセージを HTML として解釈させないため）。
 
+import type { BackupState } from './core/backup.js';
 import { keyAction, parseSendKey, type SendKey } from './core/compose.js';
 import { RELATION_LABEL, relationOf } from './core/relations.js';
 import { DELETE_CONFIRM_MESSAGE, decideDelete, remainingLabel } from './core/retention.js';
 import { NONHUMAN_LABEL, badgeFor, botsInRoom } from './core/sender.js';
+import { startMode } from './core/startmode.js';
 import type { Room, Space } from './core/types.js';
 import { MockGateway } from './gateway/mock.js';
 import { MatrixGateway } from './gateway/matrix.js';
@@ -221,13 +223,79 @@ async function signOut(): Promise<void> {
   location.reload();
 }
 
+let backup: BackupState = 'unknown';
+
+async function refreshBackup(matrix: MatrixGateway): Promise<void> {
+  backup = await matrix.backupState().catch((): BackupState => 'unknown');
+  $('backup-warn').hidden = backup === 'unknown' || backup === 'ready';
+  $('backup-open').hidden = backup === 'elsewhere';
+  $('backup-text').textContent = backup === 'restore'
+    ? 'この端末では、過去のメッセージがまだ読めません。'
+    : backup === 'elsewhere'
+      ? '先に、以前ログインしたアプリ（Element など）で回復キーを作ってください。作ると、ここで復元できます。'
+      : '鍵のバックアップがありません。ログアウトや端末の故障で、過去のメッセージが読めなくなります。';
+  $('backup-open').textContent = backup === 'restore' ? '回復キーで復元する' : 'バックアップを設定する';
+}
+
+/** R-20 の画面。設定は「回復キーを保存してもらってから」実行する */
+async function openBackup(matrix: MatrixGateway): Promise<void> {
+  const dialog = $('backup-dialog') as HTMLDialogElement;
+  const input = $('backup-input') as HTMLInputElement;
+  const saved = $('backup-saved') as HTMLInputElement;
+  const run = $('backup-run') as HTMLButtonElement;
+  const status = $('backup-status');
+  const restoring = backup === 'restore';
+  const generated = restoring ? null : await matrix.newRecoveryKey();
+  $('backup-setup').hidden = restoring;
+  $('backup-restore').hidden = !restoring;
+  $('backup-key').textContent = generated?.encodedPrivateKey ?? '';
+  input.value = '';
+  saved.checked = false;
+  status.textContent = '';
+  run.textContent = restoring ? '復元する' : '設定する';
+  run.hidden = false;
+  run.disabled = !restoring;
+  saved.onchange = () => (run.disabled = !saved.checked);
+  run.onclick = () => {
+    run.disabled = true;
+    status.textContent = '処理しています…';
+    const work = generated
+      ? matrix.setupBackup(generated).then(() => '設定しました。')
+      : matrix.restoreBackup(input.value).then((n) => `復元しました（鍵 ${n} 件）。`);
+    void work.then(
+      (message) => {
+        status.textContent = message;
+        run.hidden = true;
+        void refreshBackup(matrix);
+        scheduleRender();
+      },
+      (e) => {
+        status.textContent = e instanceof Error ? e.message : String(e);
+        run.disabled = false;
+      },
+    );
+  };
+  dialog.showModal();
+}
+
 async function connect(session: Session): Promise<void> {
-  const matrix = await MatrixGateway.start(session, scheduleRender, () => void signOut());
+  let current: MatrixGateway | undefined;
+  const changed = () => {
+    scheduleRender();
+    if (current) void refreshBackup(current);
+  };
+  const matrix = await MatrixGateway.start(session, changed, () => void signOut());
+  current = matrix;
+  $('backup-open').addEventListener('click', () => void openBackup(matrix));
+  $('backup-close').addEventListener('click', () => ($('backup-dialog') as HTMLDialogElement).close());
   $('login-screen').hidden = true;
   $('me').textContent = session.userId;
   $('account').hidden = false;
   $('logout').addEventListener('click', () => {
-    if (!window.confirm('ログアウトすると、この端末の暗号の鍵も消え、過去のメッセージは読めなくなります。ログアウトしますか？')) return;
+    const warning = backup === 'ready'
+      ? 'ログアウトすると、この端末の鍵は消えます。過去のメッセージを読むには回復キーが必要です。ログアウトしますか？'
+      : 'ログアウトすると、この端末の暗号の鍵も消え、過去のメッセージは読めなくなることがあります。ログアウトしますか？';
+    if (!window.confirm(warning)) return;
     // 関所に届かなくても、この端末の状態は消す
     void matrix.logout().catch(() => undefined).then(signOut);
   });
@@ -242,8 +310,16 @@ function showLogin(message = ''): void {
 async function main(): Promise<void> {
   bind();
   registerServiceWorker();
-  const demo = new URLSearchParams(location.search).has('demo') || !(await fetch('/_matrix/client/versions').then((r) => r.ok, () => false));
-  if (demo) {
+  const demoRequested = new URLSearchParams(location.search).has('demo');
+  const status = demoRequested ? null : await fetch('/_matrix/client/versions').then((r) => r.status, () => null);
+  const mode = startMode(demoRequested, status);
+  if (mode === 'offline') {
+    $('login').textContent = 'もう一度つなぐ';
+    $('login').addEventListener('click', () => location.reload());
+    showLogin('サーバーにつながりません。サーバーが起動しているか、通信を確かめてください。');
+    return;
+  }
+  if (mode === 'demo') {
     $('demo-note').hidden = false;
     show(new MockGateway());
     return;

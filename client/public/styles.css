@@ -137,3 +137,9 @@ body {
 .account { display: flex; flex-direction: column; gap: .25rem; margin-top: .5rem; font-size: .8rem; word-break: break-all; }
 .send-error { margin: 0; padding: 0 1rem; color: #c0392b; font-size: .85rem; }
 .send-error:empty { display: none; }
+
+.backup-warn { font-size: 12px; }
+.backup-warn p { margin: 0 0 4px; color: #b45309; }
+.backup-dialog { max-width: 28rem; border-radius: 8px; border: 1px solid #888; }
+.backup-dialog code { display: block; margin: 8px 0; padding: 8px; border: 1px dashed #888; word-break: break-all; user-select: all; }
+.backup-dialog input[type="password"] { display: block; width: 100%; box-sizing: border-box; }

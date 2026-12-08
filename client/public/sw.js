@@ -1,10 +1,10 @@
 // Service Worker（PWA としてホーム画面に追加できるようにするための最小限）。
 // メッセージの中身はキャッシュしない。画面の部品だけを扱う。通知（Web Push）は第1段階で足す。
-const SHELL = 'rata-shell-v2';
+const SHELL = 'rata-shell-v6';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
-  event.waitUntil(caches.open(SHELL).then((c) => c.addAll(['./', './index.html', './styles.css', './manifest.webmanifest'])));
+  event.waitUntil(caches.open(SHELL).then((c) => c.addAll(['./', './index.html', './styles.css', './manifest.webmanifest', './js/app.js'])));
 });
 
 self.addEventListener('activate', (event) => {
